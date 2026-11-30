@@ -1483,6 +1483,10 @@
     "message": "取消已排程的刪除",
     "description": "Locs.get_PluginButtonToolTip_DeletePluginScheduledCancel"
   },
+  "InstallerSameNameOtherSource": {
+    "message": "已從其他插件倉庫安裝同名插件，兩者不相容；請先停用並刪除那一份。\n來源：{0}",
+    "description": "Locs.PluginButtonToolTip_SameNameOtherSource"
+  },
   "InstallerDeletePluginLoaded": {
     "message": "刪除前請先停用此插件。",
     "description": "Locs.get_PluginButtonToolTip_DeletePluginLoaded"
@@ -2034,5 +2038,21 @@
   "DalamudSettingEnableImGuiAssertsAtStartupHint": {
     "message": "每次遊戲啟動時都會啟用 ImGui 斷言。",
     "description": "SettingsTabExperimental..ctor"
+  },
+  "FleetCompatNoticeTitle": {
+    "message": "插件來源不相容",
+    "description": "FleetCompatNotice.Check"
+  },
+  "FleetCompatNoticeBody": {
+    "message": "下列插件和台服插件倉庫（ffxiv-tc-port）的插件同名，但是從其他插件倉庫安裝的。兩邊的版號與設定結構不同，混用可能讓功能失效或讀錯設定；建議停用並刪除這些插件，再從台服插件倉庫重新安裝。{0}",
+    "description": "FleetCompatNotice.Check"
+  },
+  "FleetCompatNoticeLine": {
+    "message": "・{0}（來源：{1}）",
+    "description": "FleetCompatNotice.Check"
+  },
+  "FleetCompatNoticeMinimized": {
+    "message": "{0} 個插件來自其他插件倉庫，與台服插件倉庫不相容",
+    "description": "FleetCompatNotice.Check"
   }
 }

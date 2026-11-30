@@ -2239,11 +2239,12 @@ internal class PluginManager : IInternalDisposableService
 
     private void LoadAndStartLoadSyncPlugins()
     {
+        Task reposLoaded = Task.CompletedTask;
         try
         {
             using (Timings.Start("PM Load Plugin Repos"))
             {
-                _ = this.SetPluginReposFromConfigAsync(false);
+                reposLoaded = this.SetPluginReposFromConfigAsync(false);
                 this.OnInstalledPluginsChanged += () => Task.Run(Troubleshooting.LogTroubleshooting);
 
                 Log.Information("Repos loaded!");
@@ -2267,6 +2268,15 @@ internal class PluginManager : IInternalDisposableService
 
                                              _ = Task.Run(Troubleshooting.LogTroubleshooting);
                                          });
+
+                try
+                {
+                    FleetCompatNotice.Instance.Attach(this, Task.WhenAll(reposLoaded, loadAllPlugins));
+                }
+                catch (Exception ex)
+                {
+                    Log.Error(ex, "Could not start the ffxiv-tc-port compatibility check");
+                }
 
                 // We wait for all blocking services and tasks to finish before kicking off the main thread in any mode.
                 // This means that we don't want to block here if this stupid thing isn't enabled.

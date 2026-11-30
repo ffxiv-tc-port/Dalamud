@@ -231,6 +231,11 @@
                 <_Parameter1>GitHash</_Parameter1>
                 <_Parameter2>$(CommitHash)</_Parameter2>
             </AssemblyAttributes>
+            <!-- Fleet identity marker; unconditional so Debug and detached-HEAD builds carry it too. Consumers (ECommons) key on it. -->
+            <AssemblyAttributes Include="AssemblyMetadata">
+                <_Parameter1>TcFleet</_Parameter1>
+                <_Parameter2>ffxiv-tc-port</_Parameter2>
+            </AssemblyAttributes>
         </ItemGroup>
         <!-- writes the attribute to the customAssemblyInfo file -->
         <WriteCodeFragment Language="C#" OutputFile="$(CustomAssemblyInfoFile)" AssemblyAttributes="@(AssemblyAttributes)" />

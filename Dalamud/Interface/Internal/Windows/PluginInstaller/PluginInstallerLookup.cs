@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
 using Dalamud.Configuration.Internal;
+using Dalamud.Plugin.Internal;
 using Dalamud.Plugin.Internal.Types;
 using Dalamud.Plugin.Internal.Types.Manifest;
 
@@ -118,6 +119,23 @@ internal static class PluginInstallerLookup
             {
                 return plugin;
             }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The installed plugin that would clash with installing this manifest; see <see cref="FleetCompat.IsSameNameOtherSource"/>.
+    /// </summary>
+    /// <param name="plugins">The installed plugins.</param>
+    /// <param name="manifest">The available manifest.</param>
+    /// <returns>The first clashing plugin, or null.</returns>
+    public static LocalPlugin? FindSameNameOtherSource(List<LocalPlugin> plugins, RemotePluginManifest manifest)
+    {
+        foreach (var plugin in CollectionsMarshal.AsSpan(plugins))
+        {
+            if (FleetCompat.IsSameNameOtherSource(plugin.Manifest.InternalName, plugin.Manifest.RepoUrl, plugin.IsDev, manifest.InternalName, manifest.RepoUrl))
+                return plugin;
         }
 
         return null;

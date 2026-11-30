@@ -3034,6 +3034,15 @@ internal class PluginInstallerWindow : Window, IDisposable
             {
                 ImGuiComponents.DisabledButton(Locs.PluginButton_InstallVersion(versionString));
             }
+            else if (PluginInstallerLookup.FindSameNameOtherSource(this.pluginListInstalled, manifest) is { } clash)
+            {
+                ImGuiComponents.DisabledButton(Locs.PluginButton_InstallVersion(versionString));
+                if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                {
+                    ImGui.SetTooltip(Locs.PluginButtonToolTip_SameNameOtherSource(
+                                         FleetCompat.DescribeSource(clash.Manifest.InstalledFromUrl, clash.Manifest.RepoUrl)));
+                }
+            }
             else
             {
                 using var color = ImRaii.PushColor(ImGuiCol.Button, ImGuiColors.DalamudRed.Darken(0.3f).Fade(0.4f));
@@ -3090,7 +3099,8 @@ internal class PluginInstallerWindow : Window, IDisposable
 
         if (hasTestingVersionAvailable)
         {
-            if (ImGui.Selectable(Locs.PluginContext_InstallTestingVersion))
+            var clash = PluginInstallerLookup.FindSameNameOtherSource(this.pluginListInstalled, manifest) != null;
+            if (ImGui.Selectable(Locs.PluginContext_InstallTestingVersion, false, clash ? ImGuiSelectableFlags.Disabled : ImGuiSelectableFlags.None) && !clash)
             {
                 EnsureHaveTestingOptIn(manifest);
                 this.StartInstall(manifest, true);
@@ -4880,6 +4890,8 @@ internal class PluginInstallerWindow : Window, IDisposable
         public static string PluginButtonToolTip_DeletePluginScheduled => Loc.Localize("InstallerDeletePluginScheduled", "Delete plugin on next restart");
 
         public static string PluginButtonToolTip_DeletePluginScheduledCancel => Loc.Localize("InstallerDeletePluginScheduledCancel", "Cancel scheduled deletion");
+
+        public static string PluginButtonToolTip_SameNameOtherSource(string source) => Loc.Localize("InstallerSameNameOtherSource", "已從其他插件倉庫安裝同名插件，兩者不相容；請先停用並刪除那一份。\n來源：{0}").Format(source);
 
         public static string PluginButtonToolTip_DeletePluginLoaded => Loc.Localize("InstallerDeletePluginLoaded", "Disable this plugin before deleting it.");
 
