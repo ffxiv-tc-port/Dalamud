@@ -353,10 +353,11 @@ namespace Dalamud.Test.Configuration
             File.WriteAllBytes(path, bytes);
 
             var (expected, expectedError) = Capture(() => OracleLoad<T>(path));
+            var damaged = expectedError is JsonReaderException && !IsValidJson(File.ReadAllText(path));
             var (actual, actualError) = Capture(() => configs.LoadForType<T>("Case"));
-            if (expectedError is JsonException)
+            if (damaged)
             {
-                // A file that cannot be parsed is set aside untouched and the plugin loads without a config.
+                // A file that is not valid JSON is set aside untouched and the plugin loads without a config.
                 Assert.True(actualError is null && actual is null, $"{name}: {actualError?.ToString() ?? "a config"} instead of no config");
                 var setAside = Directory.GetFiles(Path.GetDirectoryName(path)!, "Case.json.corrupt-*");
                 Assert.True(setAside.Length == 1 && File.ReadAllBytes(setAside[0]).SequenceEqual(bytes) && !File.Exists(path), $"{name}: not set aside intact");
@@ -370,6 +371,23 @@ namespace Dalamud.Test.Configuration
             AssertSameError(expectedTextError, actualTextError, name + " reserialized");
             Assert.Equal(expectedText, actualText);
             return actualError?.GetType().FullName ?? (actual is null ? "null" : "value");
+        }
+
+        private static bool IsValidJson(string text)
+        {
+            try
+            {
+                using var reader = new JsonTextReader(new StringReader(text));
+                while (reader.Read())
+                {
+                }
+
+                return true;
+            }
+            catch (JsonReaderException)
+            {
+                return false;
+            }
         }
 
         private static void AssertSameFailure(Func<object?> expected, Func<object?> actual)

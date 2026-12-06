@@ -347,9 +347,9 @@ internal sealed class DalamudPluginInterface : IDalamudPluginInterface, IDisposa
         {
             if (type.IsAssignableTo(typeof(IPluginConfiguration)))
             {
-                var mi = this.configs.GetType().GetMethod("LoadForType");
+                var mi = this.configs.GetType().GetMethod(nameof(PluginConfigurations.LoadForTypeWithBackup), BindingFlags.Instance | BindingFlags.NonPublic);
                 var fn = mi.MakeGenericMethod(type);
-                return (IPluginConfiguration)fn.Invoke(this.configs, new object[] { this.plugin.InternalName });
+                return (IPluginConfiguration)fn.Invoke(this.configs, new object[] { this.plugin.InternalName, this.plugin.EffectiveWorkingPluginId });
             }
         }
 

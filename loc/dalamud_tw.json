@@ -2057,14 +2057,26 @@
   },
   "PluginConfigCorruptNoticeTitle": {
     "message": "插件設定已改用預設值",
-    "description": "PluginConfigurations.NotifySetAside"
+    "description": "PluginConfigurations.NotifyConfigProblem"
   },
   "PluginConfigCorruptNoticeBody": {
     "message": "{0} 的設定檔無法讀取，已改用預設設定載入插件。原本的設定檔保留為 {1}。",
-    "description": "PluginConfigurations.NotifySetAside"
+    "description": "PluginConfigurations.NotifyConfigProblem"
   },
   "PluginConfigCorruptNoticeMinimized": {
     "message": "{0} 的設定已改用預設值",
-    "description": "PluginConfigurations.NotifySetAside"
+    "description": "PluginConfigurations.NotifyConfigProblem"
+  },
+  "PluginConfigRestoredNoticeTitle": {
+    "message": "插件設定已從備份還原",
+    "description": "PluginConfigurations.NotifyConfigProblem"
+  },
+  "PluginConfigRestoredNoticeBody": {
+    "message": "{0} 的設定檔無法讀取，已從 Dalamud 的備份還原上次儲存的設定。損毀的檔案保留為 {1}。",
+    "description": "PluginConfigurations.NotifyConfigProblem"
+  },
+  "PluginConfigRestoredNoticeMinimized": {
+    "message": "{0} 的設定已從備份還原",
+    "description": "PluginConfigurations.NotifyConfigProblem"
   }
 }
