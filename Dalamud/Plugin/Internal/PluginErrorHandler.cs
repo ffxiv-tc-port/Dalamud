@@ -1,11 +1,15 @@
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq.Expressions;
+using System.Reflection;
+using System.Runtime.Loader;
 
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
 using Dalamud.Interface.ImGuiNotification;
 using Dalamud.Interface.ImGuiNotification.Internal;
 using Dalamud.Interface.Internal;
+using Dalamud.Plugin.Internal.Loader;
 using Dalamud.Plugin.Internal.Types;
 using Dalamud.Utility.Internal;
 
@@ -151,12 +155,42 @@ internal class PluginErrorHandler : IServiceType
         };
     }
 
-    // TargetSite is where the exception was thrown, which tells apart the subscribers of one event.
     private static string RepeatKey(string hint, Exception ex)
     {
-        var site = ex.TargetSite;
+        var site = ThrowSite(ex);
         return $"{hint} | {ex.GetType().FullName} at {site?.DeclaringType?.FullName}.{site?.Name}";
     }
+
+    // Where in the plugin the exception came from, which tells apart the subscribers of one event and different bugs.
+    // TargetSite alone is not enough: the BCL throws a missing key, a bad index or a modified collection from a shared
+    // ThrowHelper, so those are traced back to the first frame in plugin code (or, failing that, outside the framework).
+    private static MethodBase? ThrowSite(Exception ex)
+    {
+        var site = ex.TargetSite;
+        if (site?.DeclaringType is { } type && !IsFrameworkAssembly(type.Assembly))
+            return site;
+
+        MethodBase? firstOutsideFramework = null;
+        foreach (var frame in new StackTrace(ex, false).GetFrames())
+        {
+            var method = frame.GetMethod();
+            if (method?.DeclaringType is not { } declaring)
+                continue;
+
+            if (AssemblyLoadContext.GetLoadContext(declaring.Assembly) is ManagedLoadContext)
+                return method;
+
+            if (firstOutsideFramework == null && !IsFrameworkAssembly(declaring.Assembly))
+                firstOutsideFramework = method;
+        }
+
+        return firstOutsideFramework ?? site;
+    }
+
+    private static bool IsFrameworkAssembly(Assembly assembly) =>
+        assembly.FullName is { } name &&
+        (name.StartsWith("System.", StringComparison.Ordinal) || name.StartsWith("System,", StringComparison.Ordinal) ||
+         name.StartsWith("Microsoft.", StringComparison.Ordinal) || name.StartsWith("mscorlib,", StringComparison.Ordinal));
 
     private static Action<TDelegate, object[]> CreateInvoker<TDelegate>() where TDelegate : Delegate
     {
