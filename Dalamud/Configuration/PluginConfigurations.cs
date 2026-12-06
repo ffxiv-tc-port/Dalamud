@@ -502,7 +502,9 @@ public sealed class PluginConfigurations
     {
         try
         {
-            using var reader = new JsonTextReader(new StringReader(text));
+            // Too deep is not damage: such a file must fail the load as before. The reader is not recursive, so no limit
+            // is safe here; the deserializer is, so loading keeps Newtonsoft's default limit.
+            using var reader = new JsonTextReader(new StringReader(text)) { MaxDepth = null };
             while (reader.Read())
             {
             }
