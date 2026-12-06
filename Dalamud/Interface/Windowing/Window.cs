@@ -34,6 +34,7 @@ public abstract class Window
 {
     private const float FadeInOutTime = 0.072f;
     private const string AdditionsPopupName = "WindowSystemContextActions";
+    private const string ErrorPanelIdSuffix = "##DalamudWindowError";
 
     private static readonly ModuleLog Log = new("WindowSystem");
 
@@ -60,6 +61,7 @@ public abstract class Window
     private IDrawListTextureWrap? fadeOutTexture = null;
     private Vector2 fadeOutSize = Vector2.Zero;
     private Vector2 fadeOutOrigin = Vector2.Zero;
+    private string? fadeOutWindowName;
 
     private static readonly TimeSpan DrawErrorAutoRetryDelay = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan DrawErrorAutoRetrySuppressWindow = TimeSpan.FromSeconds(10);
@@ -575,14 +577,30 @@ public abstract class Window
         }
 
         // If we have an error, reset all flags to default, and unlock window size.
+        var beginName = this.WindowName;
         if (this.hasError)
         {
-            flags = ImGuiWindowFlags.None;
+            // A window that lets mouse input through (overlays, often full screen) would become a panel of the same
+            // size that catches every click; show the error in a separate window instead and leave its size alone.
+            if ((flags & ImGuiWindowFlags.NoMouseInputs) != 0)
+            {
+                beginName = this.WindowName + ErrorPanelIdSuffix;
+                var scale = ImGui.GetFontSize() / 16;
+                ImGui.SetNextWindowSize(new Vector2(560, 380) * scale, ImGuiCond.FirstUseEver);
+                var viewport = ImGui.GetMainViewport();
+                ImGui.SetNextWindowPos(viewport.Pos + (viewport.Size / 2), ImGuiCond.FirstUseEver, new Vector2(0.5f));
+                flags = ImGuiWindowFlags.NoSavedSettings;
+            }
+            else
+            {
+                flags = ImGuiWindowFlags.None;
+            }
+
             ImGui.SetNextWindowCollapsed(false, ImGuiCond.Once);
             ImGui.SetNextWindowSizeConstraints(Vector2.Zero, Vector2.PositiveInfinity);
         }
 
-        if (this.CanShowCloseButton ? ImGui.Begin(this.WindowName, ref this.internalIsOpen, flags) : ImGui.Begin(this.WindowName, flags))
+        if (this.CanShowCloseButton ? ImGui.Begin(beginName, ref this.internalIsOpen, flags) : ImGui.Begin(beginName, flags))
         {
             var context = ImGui.GetCurrentContext();
             if (!context.IsNull)
@@ -750,7 +768,8 @@ public abstract class Window
         {
             this.fadeOutTexture = Service<TextureManager>.Get().CreateDrawListTexture(
                 "WindowFadeOutTexture");
-            this.fadeOutTexture.ResizeAndDrawWindow(this.WindowName, Vector2.One);
+            this.fadeOutTexture.ResizeAndDrawWindow(beginName, Vector2.One);
+            this.fadeOutWindowName = beginName;
             this.fadeOutTimer = FadeInOutTime;
         }
 
@@ -758,7 +777,7 @@ public abstract class Window
         {
             var tex = Service<TextureManager>.Get().CreateDrawListTexture(
                 Loc.Localize("WindowSystemContextActionPrintWindow", "Print window"));
-            tex.ResizeAndDrawWindow(this.WindowName, Vector2.One);
+            tex.ResizeAndDrawWindow(beginName, Vector2.One);
             _ = Service<DevTextureSaveMenu>.Get().ShowTextureSaveMenuAsync(
                 this.WindowName,
                 this.WindowName,
@@ -1020,7 +1039,7 @@ public abstract class Window
         const ImGuiWindowFlags flags = ImGuiWindowFlags.NoInputs | ImGuiWindowFlags.NoNav |
                                            ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.NoMouseInputs |
                                            ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground;
-        if (ImGui.Begin(this.WindowName, flags))
+        if (ImGui.Begin(this.fadeOutWindowName ?? this.WindowName, flags))
         {
             var dl = ImGui.GetWindowDrawList();
             dl.AddImage(
