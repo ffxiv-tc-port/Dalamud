@@ -550,6 +550,7 @@ public unsafe partial class ImGui
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int InputTextCallbackStatic(ImGuiInputTextCallbackData* data)
     {
+        var before = InputTextCallbackSnapshot.Take(data);
         Delegate? callback = null;
         try
         {
@@ -559,6 +560,7 @@ public unsafe partial class ImGui
         }
         catch (Exception ex)
         {
+            before.RestoreAfterThrow(data);
             ReportCallbackException(ex, callback);
             return 0;
         }
@@ -567,6 +569,7 @@ public unsafe partial class ImGui
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int InputTextCallbackPtrStatic(ImGuiInputTextCallbackData* data)
     {
+        var before = InputTextCallbackSnapshot.Take(data);
         Delegate? callback = null;
         try
         {
@@ -576,6 +579,7 @@ public unsafe partial class ImGui
         }
         catch (Exception ex)
         {
+            before.RestoreAfterThrow(data);
             ReportCallbackException(ex, callback);
             return 0;
         }
@@ -584,6 +588,7 @@ public unsafe partial class ImGui
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int InputTextCallbackRefContextStatic(ImGuiInputTextCallbackData* data)
     {
+        var before = InputTextCallbackSnapshot.Take(data);
         Delegate? callback = null;
         try
         {
@@ -593,6 +598,7 @@ public unsafe partial class ImGui
         }
         catch (Exception ex)
         {
+            before.RestoreAfterThrow(data);
             ReportCallbackException(ex, callback);
             return 0;
         }
@@ -601,6 +607,7 @@ public unsafe partial class ImGui
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int InputTextCallbackInContextStatic(ImGuiInputTextCallbackData* data)
     {
+        var before = InputTextCallbackSnapshot.Take(data);
         Delegate? callback = null;
         try
         {
@@ -610,6 +617,7 @@ public unsafe partial class ImGui
         }
         catch (Exception ex)
         {
+            before.RestoreAfterThrow(data);
             ReportCallbackException(ex, callback);
             return 0;
         }
