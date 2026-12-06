@@ -1036,10 +1036,17 @@ public abstract class Window
         style.Push(ImGuiStyleVar.WindowBorderSize, 0);
         style.Push(ImGuiStyleVar.FrameBorderSize, 0);
 
-        const ImGuiWindowFlags flags = ImGuiWindowFlags.NoInputs | ImGuiWindowFlags.NoNav |
-                                           ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.NoMouseInputs |
-                                           ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground;
-        if (ImGui.Begin(this.fadeOutWindowName ?? this.WindowName, flags))
+        var flags = ImGuiWindowFlags.NoInputs | ImGuiWindowFlags.NoNav |
+                    ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.NoMouseInputs |
+                    ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground;
+
+        // Begin replaces the window's flags; without this, a window that is never saved (the error panel, or one created
+        // with NoSavedSettings) gets an imgui.ini entry from its fade-out.
+        var fadeName = this.fadeOutWindowName ?? this.WindowName;
+        if (fadeName != this.WindowName || (this.Flags & ImGuiWindowFlags.NoSavedSettings) != 0)
+            flags |= ImGuiWindowFlags.NoSavedSettings;
+
+        if (ImGui.Begin(fadeName, flags))
         {
             var dl = ImGui.GetWindowDrawList();
             dl.AddImage(

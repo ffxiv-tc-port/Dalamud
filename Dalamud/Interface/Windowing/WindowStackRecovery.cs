@@ -75,7 +75,8 @@ internal static unsafe class WindowStackRecovery
             if (window == null)
                 break;
 
-            if ((window->Flags & (ImGuiWindowFlags.ChildWindow | ImGuiWindowFlags.Popup)) == ImGuiWindowFlags.ChildWindow)
+            // A docked window carries ChildWindow too but was opened with Begin.
+            if ((window->Flags & (ImGuiWindowFlags.ChildWindow | ImGuiWindowFlags.Popup)) == ImGuiWindowFlags.ChildWindow && window->DockNode == null)
                 ImGui.EndChild();
             else
                 ImGui.End();
@@ -100,6 +101,7 @@ internal static unsafe class WindowStackRecovery
             return;
 
         var sizes = g->CurrentWindowStack[stackIndex].StackSizesOnBegin;
+        var wasDisabled = (g->CurrentItemFlags & ImGuiItemFlags.Disabled) != 0;
 
         // EndTable expects the table's own ID on top of its inner window's ID stack and pops it: pop what was pushed
         // above it, and if it is gone, push it back rather than let EndTable pop the window's root ID.
@@ -109,9 +111,17 @@ internal static unsafe class WindowStackRecovery
             if (table == null || table->InnerWindow != window)
                 break;
 
+            // A tab bar opened inside the table is ended rather than having its ID popped, so it does not stay current.
             var tableId = table->ID + (uint)table->InstanceCurrent;
             for (var j = 0; j < MaxSteps && window->IDStack.Size > 1 && window->IDStack[window->IDStack.Size - 1] != tableId; j++)
-                ImGui.PopID();
+            {
+                var bar = g->CurrentTabBar;
+                if (bar != null && bar->ID == window->IDStack[window->IDStack.Size - 1] && g->CurrentTabBarStack.Size > point.TabBarDepth && window->SkipItems == 0)
+                    ImGui.EndTabBar();
+                else
+                    ImGui.PopID();
+            }
+
             if (window->IDStack.Size <= 1)
                 ImGuiP.PushOverrideID(tableId);
 
@@ -162,6 +172,11 @@ internal static unsafe class WindowStackRecovery
 
         for (var i = 0; i < MaxSteps && g->FocusScopeStack.Size > sizes.SizeOfFocusScopeStack; i++)
             ImGuiP.PopFocusScope();
+
+        // EndDisabled puts the alpha back only if it is the call that leaves the disabled state; when an item flag pushed
+        // inside the disabled section is popped last instead, nothing does, and every later window stays faded.
+        if (wasDisabled && (g->CurrentItemFlags & ImGuiItemFlags.Disabled) == 0)
+            g->Style.Alpha = g->DisabledAlphaBackup;
     }
 
     /// <summary>
