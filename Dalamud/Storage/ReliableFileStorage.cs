@@ -296,6 +296,26 @@ internal class ReliableFileStorage : IInternalDisposableService
         }
     }
 
+    /// <summary>
+    /// Reads the backup copy of a file, telling a missing copy apart from a database that could not be read.
+    /// </summary>
+    /// <param name="path">The path of the file.</param>
+    /// <param name="containerId">The container to read from.</param>
+    /// <returns>The copy, or null if there is no backup database or it has no copy of this file.</returns>
+    /// <exception cref="SQLiteException">The database could not be read (for example busy or an I/O error).</exception>
+    internal byte[]? ReadBackupOrNull(string path, Guid containerId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        if (this.db == null)
+            return null;
+
+        // Not Table<T>(): its query stops at the first step that is not a row, so a busy database reads as "no copy".
+        return this.db.ExecuteScalar<byte[]?>(
+            "select \"Data\" from \"DbFile\" where ((\"Path\" = ?) and (\"ContainerId\" = ?)) limit 1",
+            NormalizePath(path),
+            containerId);
+    }
+
     /// <inheritdoc/>
     void IInternalDisposableService.DisposeService()
     {

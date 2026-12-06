@@ -226,10 +226,15 @@ public sealed class PluginConfigurations
     };
 
     /// <summary>
-    /// Handles a config file that cannot be parsed: renames it to <c>&lt;name&gt;.corrupt-&lt;local time&gt;</c>, then
-    /// restores the plugin's backup copy if it parses, or else keeps that copy as <c>&lt;name&gt;.backup-&lt;local time&gt;</c>
-    /// (the plugin's next save would overwrite it) and loads without a config. Logs, and tells the user once per plugin.
+    /// Handles a config file that cannot be parsed. If the plugin's backup copy parses, the file is copied to
+    /// <c>&lt;name&gt;.corrupt-&lt;local time&gt;</c> and the backup is written over it; otherwise the file is renamed to that
+    /// name, an unusable backup copy is kept as <c>&lt;name&gt;.backup-&lt;local time&gt;</c> (the plugin's next save would
+    /// overwrite it), and the plugin loads without a config. Logs, and tells the user once per plugin.
     /// </summary>
+    /// <remarks>
+    /// Nothing is touched when the backup exists but cannot be read, or when the file cannot be kept: the load fails as
+    /// before, because a plugin given no config saves its defaults over the only good copy.
+    /// </remarks>
     /// <param name="pluginName">InternalName of the plugin.</param>
     /// <param name="path">The config file.</param>
     /// <param name="backupContainer">Container of the plugin's backup copy, or null to not use the backup.</param>
@@ -242,7 +247,10 @@ public sealed class PluginConfigurations
         string pluginName, FileInfo path, Guid? backupContainer, Exception cause, Func<string, T> parseBackup, out T result)
     {
         result = default!;
-        var backup = backupContainer is { } container ? ReadBackup(path, container) : null;
+        byte[]? backup = null;
+        if (backupContainer is { } container && !TryReadBackup(path, container, pluginName, out backup))
+            return false;
+
         var restored = false;
         if (backup != null)
         {
@@ -257,7 +265,9 @@ public sealed class PluginConfigurations
             }
         }
 
-        var setAside = TryMoveAside(path, pluginName, cause);
+        // When restoring, the damaged file stays until the backup replaces it, so a failed write leaves it to be
+        // restored again on the next load instead of leaving no file (which loads defaults without asking the backup).
+        var setAside = TrySetAside(path, pluginName, cause, copy: restored);
         if (setAside == null)
         {
             result = default!;
@@ -272,7 +282,11 @@ public sealed class PluginConfigurations
             }
             catch (Exception ex)
             {
-                Log.Warning(ex, "Could not write the restored config of {Plugin} back to {File}; the plugin's next save writes it", pluginName, path.Name);
+                Log.Warning(
+                    ex,
+                    "Could not write the restored config of {Plugin} back to {File}; the damaged file stays there and the next load restores it from the backup again",
+                    pluginName,
+                    path.Name);
             }
 
             Log.Error(
@@ -298,12 +312,15 @@ public sealed class PluginConfigurations
         return true;
     }
 
-    private static string? TryMoveAside(FileInfo path, string pluginName, Exception cause)
+    private static string? TrySetAside(FileInfo path, string pluginName, Exception cause, bool copy)
     {
         try
         {
             var target = FreeSiblingName(path, "corrupt");
-            File.Move(path.FullName, target);
+            if (copy)
+                File.Copy(path.FullName, target);
+            else
+                File.Move(path.FullName, target);
             return Path.GetFileName(target);
         }
         catch (Exception ex)
@@ -356,23 +373,26 @@ public sealed class PluginConfigurations
     private static bool ServicesAvailable() =>
         Service<ServiceContainer>.GetNullable(Service<ServiceContainer>.ExceptionPropagationMode.None) != null;
 
-    private static byte[]? ReadBackup(FileInfo path, Guid container)
+    // backup is null when there is none; false when a copy may exist but could not be read (leave the file alone).
+    private static bool TryReadBackup(FileInfo path, Guid container, string pluginName, out byte[]? backup)
     {
+        backup = null;
         try
         {
             if (!ServicesAvailable() || Service<ReliableFileStorage>.GetNullable(Service<ReliableFileStorage>.ExceptionPropagationMode.None) is not { } storage)
-                return null;
+                return true;
 
-            return storage.ReadAllBytesAsync(path.FullName, forceBackup: true, container).GetAwaiter().GetResult();
-        }
-        catch (FileNotFoundException)
-        {
-            return null;
+            backup = storage.ReadBackupOrNull(path.FullName, container);
+            return true;
         }
         catch (Exception ex)
         {
-            Log.Warning(ex, "Could not read the backup copy of config file {File}", path.Name);
-            return null;
+            Log.Error(
+                ex,
+                "Config file {File} of plugin {Plugin} could not be parsed and its backup copy could not be read, so loading it fails and the file and the backup are left as they are",
+                path.Name,
+                pluginName);
+            return false;
         }
     }
 
