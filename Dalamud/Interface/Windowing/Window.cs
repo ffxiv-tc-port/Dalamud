@@ -512,6 +512,7 @@ public abstract class Window
 
         var isErrorStylePushed = false;
         var preDrawCompleted = false;
+        var outerStacks = WindowStackRecovery.Capture();
         if (!this.hasError)
         {
             var preDrawStyleDepths = this.CaptureStyleStackDepths();
@@ -527,6 +528,7 @@ public abstract class Window
                 // and underflow ImGui's stacks, so unwind exactly what PreDraw() pushed instead
                 // and skip PostDraw() entirely. Nothing else would clean these up: this build of ImGui has
                 // ErrorCheckEndFrameRecover() disabled, and End()'s per-window check tolerates leaked pushes.
+                WindowStackRecovery.RecoverTo(outerStacks, unwindWindowAtPoint: false);
                 this.RestoreStyleStackDepths(preDrawStyleDepths);
                 this.didPushInternalAlpha = false;
                 this.SetError(ex, nameof(this.PreDraw));
@@ -604,14 +606,16 @@ public abstract class Window
             {
                 // Draw the actual window contents
                 var drawStyleDepths = this.CaptureStyleStackDepths();
+                var innerStacks = WindowStackRecovery.Capture();
                 try
                 {
                     this.Draw();
                 }
                 catch (Exception ex)
                 {
-                    // Unwind whatever Draw() pushed before it threw, so that the rest of this
-                    // frame is not rendered with the window's half-applied style.
+                    // Unwind whatever Draw() pushed or opened before it threw, so that the End() below closes this
+                    // window rather than a child it left open, and the rest of the frame does not inherit it.
+                    WindowStackRecovery.RecoverTo(innerStacks, unwindWindowAtPoint: true);
                     this.RestoreStyleStackDepths(drawStyleDepths);
                     this.SetError(ex, nameof(this.Draw));
                 }
@@ -776,6 +780,7 @@ public abstract class Window
             {
                 // Unwind what PostDraw() pushed before throwing, then undo the push the default
                 // PreDraw() made if PostDraw() did not get as far as popping it itself.
+                WindowStackRecovery.RecoverTo(outerStacks, unwindWindowAtPoint: false);
                 this.RestoreStyleStackDepths(postDrawStyleDepths);
                 this.UndoInternalAlphaPush();
                 this.SetError(ex, nameof(this.PostDraw));
