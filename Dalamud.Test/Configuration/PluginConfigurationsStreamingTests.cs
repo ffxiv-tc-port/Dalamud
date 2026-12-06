@@ -354,6 +354,15 @@ namespace Dalamud.Test.Configuration
 
             var (expected, expectedError) = Capture(() => OracleLoad<T>(path));
             var (actual, actualError) = Capture(() => configs.LoadForType<T>("Case"));
+            if (expectedError is JsonException)
+            {
+                // A file that cannot be parsed is set aside untouched and the plugin loads without a config.
+                Assert.True(actualError is null && actual is null, $"{name}: {actualError?.ToString() ?? "a config"} instead of no config");
+                var setAside = Directory.GetFiles(Path.GetDirectoryName(path)!, "Case.json.corrupt-*");
+                Assert.True(setAside.Length == 1 && File.ReadAllBytes(setAside[0]).SequenceEqual(bytes) && !File.Exists(path), $"{name}: not set aside intact");
+                return expectedError.GetType().FullName!;
+            }
+
             AssertSameError(expectedError, actualError, name);
             DeepEqual(expected, actual, name);
             var (expectedText, expectedTextError) = Capture(() => SerializeOracle(expected));

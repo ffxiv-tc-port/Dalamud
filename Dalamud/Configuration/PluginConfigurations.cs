@@ -2,6 +2,7 @@ using System.IO;
 using System.Reflection;
 using System.Text;
 
+using Dalamud.Logging.Internal;
 using Dalamud.Storage;
 using Dalamud.Utility;
 using Dalamud.Utility.Internal;
@@ -17,6 +18,8 @@ namespace Dalamud.Configuration;
 public sealed class PluginConfigurations
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+    private static readonly ModuleLog Log = new("PLUGINCFG");
 
     private readonly DirectoryInfo configDirectory;
 
@@ -69,6 +72,11 @@ public sealed class PluginConfigurations
         catch (FileNotFoundException)
         {
             // ignored
+        }
+        catch (FileReadException ex) when (path.Exists && IsUnparsable(path))
+        {
+            if (!TrySetAsideCorruptFile(pluginName, path, ex))
+                throw;
         }
 
         return config;
@@ -127,28 +135,44 @@ public sealed class PluginConfigurations
         if (this.GetConfigFile(pluginName) is not { Exists: true } path)
             return default;
 
-        var settings = new JsonSerializerSettings
+        try
         {
-            Converters =
-            [
-                DalamudAssemblyTypeNameForcingJsonConverter.Instance,
-            ],
-        };
+            return Deserialize(path);
+        }
+        catch (JsonException ex)
+        {
+            // A plugin given no config saves a fresh one over the file, so it must be set aside first or not at all.
+            if (!TrySetAsideCorruptFile(pluginName, path, ex))
+                throw;
 
-        // intentionally no type handling - it will break when updating a plugin at runtime
-        // and turns out to be unnecessary when we fully qualify the object type
+            return default;
+        }
 
-        // DeserializeObject turns CheckAdditionalContent on unless something set it; global defaults could have set it,
-        // and whether they did is not public, so keep the string path for them.
-        if (JsonConvert.DefaultSettings != null)
-            return JsonConvert.DeserializeObject<T>(File.ReadAllText(path.FullName), settings);
+        static T Deserialize(FileInfo path)
+        {
+            var settings = new JsonSerializerSettings
+            {
+                Converters =
+                [
+                    DalamudAssemblyTypeNameForcingJsonConverter.Instance,
+                ],
+            };
 
-        // Same reader File.ReadAllText uses (UTF-8, BOM detection, same sharing), without the whole-file string.
-        using var textReader = new StreamReader(path.FullName, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        using var jsonReader = new JsonTextReader(textReader);
-        var serializer = JsonSerializer.CreateDefault(settings);
-        serializer.CheckAdditionalContent = true;
-        return (T)serializer.Deserialize(jsonReader, typeof(T))!;
+            // intentionally no type handling - it will break when updating a plugin at runtime
+            // and turns out to be unnecessary when we fully qualify the object type
+
+            // DeserializeObject turns CheckAdditionalContent on unless something set it; global defaults could have set it,
+            // and whether they did is not public, so keep the string path for them.
+            if (JsonConvert.DefaultSettings != null)
+                return JsonConvert.DeserializeObject<T>(File.ReadAllText(path.FullName), settings);
+
+            // Same reader File.ReadAllText uses (UTF-8, BOM detection, same sharing), without the whole-file string.
+            using var textReader = new StreamReader(path.FullName, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            using var jsonReader = new JsonTextReader(textReader);
+            var serializer = JsonSerializer.CreateDefault(settings);
+            serializer.CheckAdditionalContent = true;
+            return (T)serializer.Deserialize(jsonReader, typeof(T))!;
+        }
     }
 
     /// <summary>
@@ -211,6 +235,59 @@ public sealed class PluginConfigurations
                 TypeNameAssemblyFormatHandling = TypeNameAssemblyFormatHandling.Simple,
                 TypeNameHandling = TypeNameHandling.Objects,
             });
+    }
+
+    /// <summary>
+    /// Renames a config file that could not be parsed to <c>&lt;name&gt;.corrupt-&lt;local time&gt;</c> and logs it.
+    /// </summary>
+    /// <param name="pluginName">InternalName of the plugin.</param>
+    /// <param name="path">The config file.</param>
+    /// <param name="cause">Why it could not be parsed.</param>
+    /// <returns>Whether the file was renamed; if not, the caller must fail the load as before.</returns>
+    private static bool TrySetAsideCorruptFile(string pluginName, FileInfo path, Exception cause)
+    {
+        try
+        {
+            var stem = $"{path.FullName}.corrupt-{DateTime.Now:yyyyMMdd-HHmmss}";
+            var target = stem;
+            for (var i = 1; File.Exists(target); i++)
+            {
+                if (i > 99)
+                    throw new IOException("No free name to set the file aside under");
+                target = $"{stem}-{i}";
+            }
+
+            File.Move(path.FullName, target);
+            Log.Error(
+                cause,
+                "Config file {File} of plugin {Plugin} could not be parsed; kept it as {SetAside} and loaded the plugin without a config",
+                path.Name,
+                pluginName,
+                Path.GetFileName(target));
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Error(
+                ex,
+                "Config file {File} of plugin {Plugin} could not be parsed and could not be set aside, so loading it fails as before. Parse error: {Cause}",
+                path.Name,
+                pluginName,
+                cause.Message);
+            return false;
+        }
+    }
+
+    private static bool IsUnparsable(FileInfo path)
+    {
+        try
+        {
+            return DeserializeConfig(File.ReadAllText(path.FullName)) == null;
+        }
+        catch (JsonException)
+        {
+            return true;
+        }
     }
 
     private DirectoryInfo GetDirectoryPath(string pluginName) => new(Path.Combine(this.configDirectory.FullName, pluginName));
