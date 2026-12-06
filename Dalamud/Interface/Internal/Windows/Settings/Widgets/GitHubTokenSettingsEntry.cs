@@ -18,7 +18,7 @@ using Dalamud.Utility.Internal;
 namespace Dalamud.Interface.Internal.Windows.Settings.Widgets;
 
 /// <summary>
-/// Settings entry for the GitHub token used to reach this organisation's private repositories.
+/// Settings entry for the optional GitHub token attached to this organisation's GitHub requests.
 /// </summary>
 /// <remarks>
 /// The entry holds the token in plaintext only while the settings window is open; the configuration
@@ -73,7 +73,8 @@ internal class GitHubTokenSettingsEntry : SettingsEntry
             ImGuiColors.DalamudGrey,
             Loc.Localize(
                 "DalamudSettingsGitHubTokenHint",
-                "用於存取 ffxiv-tc-port 組織的私有倉庫（插件庫列表、圖示與插件下載）。\n" +
+                "ffxiv-tc-port 組織的倉庫已公開，可以留空；填了可避開 api.github.com 匿名每小時 60 次的上限（插件庫列表、圖示與插件下載）。\n" +
+                "權杖被 GitHub 拒絕時會自動改用不帶權杖的方式連線，並在聊天欄提示一次。\n" +
                 "只會附加在 raw.githubusercontent.com 與 api.github.com 且屬於本組織的網址上，其他網站一律不會送出。\n" +
                 "權杖以 Windows 帳號金鑰加密後存放，換帳號或換電腦需要重新填寫。"));
 
@@ -107,7 +108,7 @@ internal class GitHubTokenSettingsEntry : SettingsEntry
         try
         {
             // The real handler is used so the host/owner whitelist is exercised, not re-implemented.
-            using var client = new HttpClient(new GitHubAuthHandler(new SocketsHttpHandler(), () => candidate))
+            using var client = new HttpClient(new GitHubAuthHandler(new SocketsHttpHandler(), () => candidate, retryAnonymously: false))
             {
                 Timeout = TimeSpan.FromSeconds(15),
             };

@@ -49,6 +49,8 @@ internal sealed class DalamudConfiguration : IInternalDisposableService
         Formatting = Formatting.Indented,
     };
 
+    private static readonly object GitHubTokenCacheLock = new();
+
     [JsonIgnore]
     private string? configPath;
 
@@ -56,6 +58,11 @@ internal sealed class DalamudConfiguration : IInternalDisposableService
     private bool isSaveQueued;
 
     private Task? writeTask;
+
+    // Every whitelisted request reads the token; decrypting once per stored blob keeps a blob this account
+    // cannot decrypt down to one Warning instead of one per request.
+    [JsonIgnore]
+    private (string Protected, string? Plain)? gitHubTokenCache;
 
     /// <summary>
     /// Delegate for the <see cref="DalamudConfiguration.DalamudConfigurationSaved"/> event that occurs when the dalamud configuration is saved.
@@ -380,7 +387,23 @@ internal sealed class DalamudConfiguration : IInternalDisposableService
     [JsonIgnore]
     public string? GitHubToken
     {
-        get => UnprotectSecret(this.GitHubTokenProtected);
+        get
+        {
+            var protectedBase64 = this.GitHubTokenProtected;
+            if (string.IsNullOrEmpty(protectedBase64))
+                return null;
+
+            lock (GitHubTokenCacheLock)
+            {
+                if (this.gitHubTokenCache is { } cached && string.Equals(cached.Protected, protectedBase64, StringComparison.Ordinal))
+                    return cached.Plain;
+
+                var plain = UnprotectSecret(protectedBase64);
+                this.gitHubTokenCache = (protectedBase64, plain);
+                return plain;
+            }
+        }
+
         set => this.GitHubTokenProtected = ProtectSecret(value);
     }
 
