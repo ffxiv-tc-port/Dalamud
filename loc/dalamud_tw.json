@@ -2054,5 +2054,17 @@
   "FleetCompatNoticeMinimized": {
     "message": "{0} 個插件來自其他插件倉庫，與台服插件倉庫不相容",
     "description": "FleetCompatNotice.Check"
+  },
+  "PluginConfigCorruptNoticeTitle": {
+    "message": "插件設定已改用預設值",
+    "description": "PluginConfigurations.NotifySetAside"
+  },
+  "PluginConfigCorruptNoticeBody": {
+    "message": "{0} 的設定檔無法讀取，已改用預設設定載入插件。原本的設定檔保留為 {1}。",
+    "description": "PluginConfigurations.NotifySetAside"
+  },
+  "PluginConfigCorruptNoticeMinimized": {
+    "message": "{0} 的設定已改用預設值",
+    "description": "PluginConfigurations.NotifySetAside"
   }
 }

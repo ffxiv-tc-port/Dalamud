@@ -1,7 +1,14 @@
+using System.Collections.Concurrent;
 using System.IO;
 using System.Reflection;
 using System.Text;
+using System.Threading.Tasks;
 
+using CheapLoc;
+
+using Dalamud.Interface.ImGuiNotification;
+using Dalamud.Interface.ImGuiNotification.Internal;
+using Dalamud.IoC.Internal;
 using Dalamud.Logging.Internal;
 using Dalamud.Storage;
 using Dalamud.Utility;
@@ -20,6 +27,9 @@ public sealed class PluginConfigurations
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
     private static readonly ModuleLog Log = new("PLUGINCFG");
+
+    // Plugins whose reset config was already announced in this game session.
+    private static readonly ConcurrentDictionary<string, byte> NoticedPlugins = new(StringComparer.Ordinal);
 
     private readonly DirectoryInfo configDirectory;
 
@@ -264,6 +274,7 @@ public sealed class PluginConfigurations
                 path.Name,
                 pluginName,
                 Path.GetFileName(target));
+            NotifySetAside(pluginName, Path.GetFileName(target));
             return true;
         }
         catch (Exception ex)
@@ -275,6 +286,69 @@ public sealed class PluginConfigurations
                 pluginName,
                 cause.Message);
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Tells the user once per plugin and game session that its config was reset, as a notification.
+    /// </summary>
+    /// <remarks>
+    /// Never throws. Called while a plugin loads, possibly off the framework thread and before the notification service
+    /// exists: the notification is added when the service becomes available (adding is thread-safe).
+    /// </remarks>
+    /// <param name="pluginName">InternalName of the plugin.</param>
+    /// <param name="setAsideName">File name the old config was kept under, without its directory.</param>
+    private static void NotifySetAside(string pluginName, string setAsideName)
+    {
+        try
+        {
+            if (!NoticedPlugins.TryAdd(pluginName, 0))
+                return;
+
+            // Service<T>'s first use blocks until the service container exists; outside Dalamud proper it never does.
+            if (Service<ServiceContainer>.GetNullable(Service<ServiceContainer>.ExceptionPropagationMode.None) == null)
+            {
+                Log.Warning("No service container; the notice that the config of {Plugin} was reset is not shown", pluginName);
+                return;
+            }
+
+            Service<NotificationManager>.GetAsync().ContinueWith(
+                task =>
+                {
+                    if (!task.IsCompletedSuccessfully)
+                        return;
+
+                    try
+                    {
+                        task.Result.AddNotification(new Notification
+                        {
+                            Title = Loc.Localize("PluginConfigCorruptNoticeTitle", "Plugin settings reset"),
+                            Content = string.Format(
+                                Loc.Localize(
+                                    "PluginConfigCorruptNoticeBody",
+                                    "The settings file of {0} could not be read, so the plugin was loaded with default settings. The old file was kept as {1}."),
+                                pluginName,
+                                setAsideName),
+                            MinimizedText = string.Format(
+                                Loc.Localize("PluginConfigCorruptNoticeMinimized", "{0}: settings reset to defaults"),
+                                pluginName),
+                            Type = NotificationType.Warning,
+                            Minimized = false,
+
+                            // Stays until dismissed: plugins usually load while the game is still on the title screen.
+                            InitialDuration = TimeSpan.MaxValue,
+                        });
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Error(ex, "Could not show the notice that the config of {Plugin} was reset", pluginName);
+                    }
+                },
+                TaskScheduler.Default);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Could not queue the notice that the config of {Plugin} was reset", pluginName);
         }
     }
 
