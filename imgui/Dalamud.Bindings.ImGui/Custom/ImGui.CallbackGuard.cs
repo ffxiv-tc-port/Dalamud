@@ -35,40 +35,45 @@ public static unsafe partial class ImGui
     /// </summary>
     /// <remarks>
     /// On a resize request ImGui sets BufSize to max(buffer size, text length + 1) before the call and, after it, copies
-    /// up to BufSize bytes into Buf. A callback that threw has not grown the buffer: if BufSize was ImGui's own buffer
-    /// size (larger than the text) the request is put back as it was, otherwise only the terminator is written.
+    /// min(BufTextLen + 1, BufSize) bytes into Buf. Only BufSize &gt; text length + 1 proves BufSize is the buffer's own
+    /// size, so then the request is put back as it was; otherwise (including equality, which a too-small buffer also
+    /// gives) BufSize 0 makes ImGui copy nothing and the buffer keeps what it held.
     /// </remarks>
     private readonly struct InputTextCallbackSnapshot
     {
         private readonly byte* buf;
         private readonly int bufTextLen;
         private readonly int bufSize;
+        private readonly ImGuiInputTextFlags eventFlag;
 
-        private InputTextCallbackSnapshot(byte* buf, int bufTextLen, int bufSize)
+        private InputTextCallbackSnapshot(byte* buf, int bufTextLen, int bufSize, ImGuiInputTextFlags eventFlag)
         {
             this.buf = buf;
             this.bufTextLen = bufTextLen;
             this.bufSize = bufSize;
+            this.eventFlag = eventFlag;
         }
 
         public static InputTextCallbackSnapshot Take(ImGuiInputTextCallbackData* data) =>
-            data == null ? default : new(data->Buf, data->BufTextLen, data->BufSize);
+            data == null ? default : new(data->Buf, data->BufTextLen, data->BufSize, data->EventFlag);
 
         public void RestoreAfterThrow(ImGuiInputTextCallbackData* data)
         {
-            if (data == null || (data->EventFlag & ImGuiInputTextFlags.CallbackResize) == 0)
+            if (data == null || (this.eventFlag & ImGuiInputTextFlags.CallbackResize) == 0)
                 return;
 
-            data->Buf = this.buf;
-            if (this.bufSize > this.bufTextLen + 1)
+            // A callback that already swapped the buffer may have freed the old one: keep its pointer, copy nothing.
+            if (data->Buf == this.buf && this.bufSize > this.bufTextLen + 1)
             {
                 data->BufTextLen = this.bufTextLen;
                 data->BufSize = this.bufSize;
             }
             else
             {
+                if (data->Buf == null)
+                    data->Buf = this.buf;
                 data->BufTextLen = 0;
-                data->BufSize = 1;
+                data->BufSize = 0;
             }
         }
     }
