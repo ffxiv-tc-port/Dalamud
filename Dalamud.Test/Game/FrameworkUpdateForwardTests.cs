@@ -40,6 +40,8 @@ namespace Dalamud.Test.Game
             var errorHandler = (PluginErrorHandler)RuntimeHelpers.GetUninitializedObject(typeof(PluginErrorHandler));
             SetField(errorHandler, "plugin", plugin);
             SetField(errorHandler, "invokerCache", new Dictionary<Type, Delegate>());
+            SetField(errorHandler, "repeats", new RepeatedExceptionLog(TimeSpan.FromMinutes(1), 128));
+            SetField(errorHandler, "reportRepeats", Delegate.CreateDelegate(typeof(Action<string, long, long>), errorHandler, "ReportRepeats"));
 
             this.scoped = (FrameworkPluginScoped)RuntimeHelpers.GetUninitializedObject(typeof(FrameworkPluginScoped));
             SetField(this.scoped, "pluginErrorHandler", errorHandler);

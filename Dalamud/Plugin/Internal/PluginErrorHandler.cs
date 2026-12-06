@@ -25,6 +25,10 @@ internal class PluginErrorHandler : IServiceType
 
     private readonly Dictionary<Type, Delegate> invokerCache = new();
 
+    // Per plugin: a handler that throws every frame would otherwise write one full stack per frame.
+    private readonly RepeatedExceptionLog repeats = new(TimeSpan.FromMinutes(1), 128);
+    private readonly Action<string, long, long> reportRepeats;
+
     private DateTime lastErrorTime = DateTime.MinValue;
     private IActiveNotification? activeNotification;
 
@@ -40,6 +44,7 @@ internal class PluginErrorHandler : IServiceType
         this.plugin = plugin;
         this.notificationManager = notificationManager;
         this.di = di;
+        this.reportRepeats = this.ReportRepeats;
     }
 
     /// <summary>
@@ -61,6 +66,8 @@ internal class PluginErrorHandler : IServiceType
         if (eventHandler == null)
             return true;
 
+        this.repeats.FlushIfDue(RepeatedExceptionLog.NowMs, this.reportRepeats);
+
         try
         {
             var invoker = this.GetInvoker<TDelegate>();
@@ -69,8 +76,11 @@ internal class PluginErrorHandler : IServiceType
         }
         catch (Exception ex)
         {
-            if (!UnresolvedAddressLog.Instance.TryAbsorb(ex, this.plugin.InternalName, hint))
+            if (!UnresolvedAddressLog.Instance.TryAbsorb(ex, this.plugin.InternalName, hint)
+                && this.repeats.Record(RepeatKey(hint, ex), RepeatedExceptionLog.NowMs))
+            {
                 Log.Error(ex, $"[{this.plugin.InternalName}] Exception in event handler {{EventHandlerName}}", hint);
+            }
 
             this.NotifyError();
             return false;
@@ -141,6 +151,13 @@ internal class PluginErrorHandler : IServiceType
         };
     }
 
+    // TargetSite is where the exception was thrown, which tells apart the subscribers of one event.
+    private static string RepeatKey(string hint, Exception ex)
+    {
+        var site = ex.TargetSite;
+        return $"{hint} | {ex.GetType().FullName} at {site?.DeclaringType?.FullName}.{site?.Name}";
+    }
+
     private static Action<TDelegate, object[]> CreateInvoker<TDelegate>() where TDelegate : Delegate
     {
         var delegateType = typeof(TDelegate);
@@ -184,6 +201,16 @@ internal class PluginErrorHandler : IServiceType
         var lambda = Expression.Lambda<Action<TDelegate, object[]>>(
             bodyExpr, delegateParam, argsParam);
         return lambda.Compile();
+    }
+
+    private void ReportRepeats(string key, long count, long spanMs)
+    {
+        Log.Error(
+            "[{Plugin:l}] Exception in event handler happened {Count} more times in the last {Seconds:0} s (only the first one is logged in full): {Key:l}",
+            this.plugin.InternalName,
+            count,
+            spanMs / 1000.0,
+            key);
     }
 
     private Action<TDelegate, object[]> GetInvoker<TDelegate>() where TDelegate : Delegate
