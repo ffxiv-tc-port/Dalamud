@@ -101,6 +101,13 @@ namespace Dalamud.Test.Utility
         }
 
         [Fact]
+        public void FrameworkSlotsComeFromTheClientStructsVtable()
+        {
+            Assert.Equal(2, Preflight.FrameworkDestroySlot);
+            Assert.Equal(4, Preflight.FrameworkTickSlot);
+        }
+
+        [Fact]
         public void VtableSlotsAreReadOnlyInsideRData()
         {
             var vtable = Marshal.AllocHGlobal(8 * IntPtr.Size);

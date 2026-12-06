@@ -30,10 +30,22 @@ internal static class CoreAddressPreflight
     /// <summary>The message box title.</summary>
     internal const string DialogCaption = "台服 Dalamud：停止載入";
 
-    private const int FrameworkDestroySlot = 2;
-    private const int FrameworkTickSlot = 4;
+    /// <summary>Gets the vtable slot of Framework.Destroy, as ClientStructs defines it.</summary>
+    internal static readonly int FrameworkDestroySlot;
+
+    /// <summary>Gets the vtable slot of Framework.Tick, as ClientStructs defines it.</summary>
+    internal static readonly int FrameworkTickSlot;
 
     private static readonly ModuleLog Log = new("PREFLIGHT");
+
+    static unsafe CoreAddressPreflight()
+    {
+        // Taken from the vtable the Framework hooks read, so a ClientStructs slot change moves this check with them.
+        var table = default(CSFramework.FrameworkVirtualTable);
+        var start = (byte*)&table;
+        FrameworkDestroySlot = (int)((byte*)&table.Destroy - start) / sizeof(nint);
+        FrameworkTickSlot = (int)((byte*)&table.Tick - start) / sizeof(nint);
+    }
 
     /// <summary>The PE section an address has to be in.</summary>
     internal enum Section

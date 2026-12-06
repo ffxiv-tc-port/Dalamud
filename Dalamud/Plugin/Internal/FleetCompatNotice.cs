@@ -32,7 +32,10 @@ internal sealed class FleetCompatNotice
 
     /// <summary>Starts checking: after <paramref name="bootReady"/>, and whenever the installed or available list changes.</summary>
     /// <param name="manager">The plugin manager.</param>
-    /// <param name="bootReady">Completes once the boot repository load and plugin load have both finished.</param>
+    /// <param name="bootReady">
+    /// Completes after the boot repository load and the synchronous plugin load phase; the asynchronous phase ends later
+    /// and raises <see cref="PluginManager.OnInstalledPluginsChanged"/> after setting <see cref="PluginManager.PluginsReady"/>.
+    /// </param>
     public void Attach(PluginManager manager, Task bootReady)
     {
         if (Interlocked.Exchange(ref this.attached, 1) != 0)
@@ -41,7 +44,8 @@ internal sealed class FleetCompatNotice
         manager.OnAvailablePluginsChanged += () => this.Queue(manager);
         manager.OnInstalledPluginsChanged += () => this.Queue(manager);
 
-        // The boot repository load does not raise OnAvailablePluginsChanged, so it is waited for here.
+        // The boot repository load does not raise OnAvailablePluginsChanged, so it is waited for here; whichever of
+        // repositories and plugins is ready last, one of these triggers follows it.
         bootReady.ContinueWith(_ => this.Queue(manager), TaskScheduler.Default);
     }
 

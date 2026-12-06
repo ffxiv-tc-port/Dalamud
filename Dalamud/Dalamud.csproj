@@ -231,7 +231,9 @@
                 <_Parameter1>GitHash</_Parameter1>
                 <_Parameter2>$(CommitHash)</_Parameter2>
             </AssemblyAttributes>
-            <!-- Fleet identity marker; unconditional so Debug and detached-HEAD builds carry it too. Consumers (ECommons) key on it. -->
+            <!-- Fleet identity marker; unconditional so Debug and detached-HEAD builds carry it too. No reader exists yet
+                 (ECommons is planned). Builds older than this marker lack it, so a reader must treat "missing" as
+                 "run as usual and log one Information line", never disable or warn. -->
             <AssemblyAttributes Include="AssemblyMetadata">
                 <_Parameter1>TcFleet</_Parameter1>
                 <_Parameter2>ffxiv-tc-port</_Parameter2>
