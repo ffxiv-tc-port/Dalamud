@@ -66,6 +66,10 @@ internal sealed unsafe class DtrBar : IInternalDisposableService, IDtrBar
     private uint runningNodeIds = BaseNodeId;
     private float entryStartPos = float.NaN;
 
+    // Framework thread only. Feeds the one-time diagnostic in RecreateNodes.
+    private bool finalizedSinceRecreate;
+    private bool staleNodesLogged;
+
     // Written by Update, read by FixCollision; both run on the framework thread.
     private int layoutRowCount;
     private float layoutWidestRowWidth;
@@ -593,6 +597,7 @@ internal sealed unsafe class DtrBar : IInternalDisposableService, IDtrBar
 
     private void PreFinalize(AddonEvent type, AddonArgs args)
     {
+        this.finalizedSinceRecreate = true;
         this.entryStartPos = float.NaN;
         this.layoutRowCount = 0;
         this.collisionAppliedY = float.NaN;
@@ -671,12 +676,34 @@ internal sealed unsafe class DtrBar : IInternalDisposableService, IDtrBar
     private void RecreateNodes()
     {
         this.runningNodeIds = BaseNodeId;
+        var finalized = this.finalizedSinceRecreate;
+        this.finalizedSinceRecreate = false;
+        var dropped = 0;
 
+        // The old nodes hung off the previous _DTR, which may already be freed: forget them without reading,
+        // unlinking or destroying them. If that addon were still alive this only leaves a stray node, never a crash.
         this.entriesLock.EnterReadLock();
         this.eventHandles.Clear();
         foreach (var entry in this.entries)
+        {
             entry.Added = false;
+            if (entry.TextNode != null)
+            {
+                entry.TextNode = null;
+                dropped++;
+            }
+        }
+
         this.entriesLock.ExitReadLock();
+
+        if (dropped > 0 && !this.staleNodesLogged)
+        {
+            this.staleNodesLogged = true;
+            Log.Information(
+                "_DTR was rebuilt; skipped {Count} old entry nodes without touching them (_DTR finalize seen: {Finalized}). Logged once per session",
+                dropped,
+                finalized);
+        }
     }
 
     private bool AddNode(DtrBarEntry data)
