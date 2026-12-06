@@ -1178,7 +1178,7 @@ internal class PluginManager : IInternalDisposableService
         };
 
         // Check if this plugin is already up to date (=> AvailablePluginUpdate was stale)
-        lock (this.installedPluginsList)
+        lock (this.pluginListLock)
         {
             var matchedPlugin = this.installedPluginsList.FirstOrDefault(x => x.EffectiveWorkingPluginId == workingPluginId);
             if (matchedPlugin?.EffectiveVersion == metadata.EffectiveVersion)

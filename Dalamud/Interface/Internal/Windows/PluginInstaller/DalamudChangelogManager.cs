@@ -105,14 +105,14 @@ internal class DalamudChangelogManager
 
         // Written into the manifest at install time - accurate, but absent on anything
         // installed before the repository started emitting the field.
-        if (plugin.Manifest.LastUpdate > 0)
-            return DateTimeOffset.FromUnixTimeSeconds(plugin.Manifest.LastUpdate).LocalDateTime;
+        if (FromUnixSecondsLocal(plugin.Manifest.LastUpdate, "Installed", plugin.Manifest.InternalName) is { } installed)
+            return installed;
 
         // The repository listing is refreshed on every startup, so this covers installs
         // that predate the field without waiting for the user to update the plugin.
         if (remoteByName.TryGetValue(plugin.Manifest.InternalName, out var remote) &&
-            remote.LastUpdate > 0)
-            return DateTimeOffset.FromUnixTimeSeconds(remote.LastUpdate).LocalDateTime;
+            FromUnixSecondsLocal(remote.LastUpdate, "Repository", remote.InternalName) is { } published)
+            return published;
 
         // Last resort for dev plugins and third-party repositories that publish no
         // timestamp at all. This is when the file arrived rather than when it was
@@ -192,23 +192,36 @@ internal class DalamudChangelogManager
         // LOCAL time, for the same reason spelled out in ResolvePublishedAt: the window
         // renders this as `DateTime.Now - when`, so handing back a UTC value inflates the
         // difference by the machine's UTC offset - eight hours on a TC client.
-        if (manifest.LastUpdate > 0)
-        {
-            try
-            {
-                return DateTimeOffset.FromUnixTimeSeconds(manifest.LastUpdate).LocalDateTime;
-            }
-            catch (ArgumentOutOfRangeException ex)
-            {
-                // e.g. a repository that publishes milliseconds instead of seconds.
-                Log.Warning(
-                    ex, "Repository manifest carried an out-of-range timestamp: {PluginName}", manifest.InternalName);
-            }
-        }
+        if (FromUnixSecondsLocal(manifest.LastUpdate, "Repository", manifest.InternalName) is { } published)
+            return published;
 
         // Publication time genuinely unknown. DrawChangelog omits the date for MinValue
         // rather than inventing one; the row still carries its "has update" marker.
         return DateTime.MinValue;
+    }
+
+    /// <summary>
+    /// Converts a manifest's Unix timestamp in seconds to local time.
+    /// </summary>
+    /// <param name="seconds">The timestamp.</param>
+    /// <param name="source">Which manifest it came from, for the log.</param>
+    /// <param name="pluginName">The plugin's internal name, for the log.</param>
+    /// <returns>The local time, or null if the timestamp is unset or out of range, so the caller tries its next source.</returns>
+    private static DateTime? FromUnixSecondsLocal(long seconds, string source, string pluginName)
+    {
+        if (seconds <= 0)
+            return null;
+
+        try
+        {
+            return DateTimeOffset.FromUnixTimeSeconds(seconds).LocalDateTime;
+        }
+        catch (ArgumentOutOfRangeException ex)
+        {
+            // e.g. a repository that publishes milliseconds instead of seconds.
+            Log.Warning(ex, "{Source} manifest carried an out-of-range timestamp: {PluginName}", source, pluginName);
+            return null;
+        }
     }
 
     /// <summary>
