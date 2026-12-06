@@ -70,6 +70,10 @@ internal sealed unsafe class DalamudCompletion : IInternalDisposableService
     /// </summary>
     private const int OpenCompletionCoreCallOffset = 17;
 
+    private const string EchoKey = "DalamudCompletion";
+
+    private const string DisabledChatLine = "Dalamud：聊天欄指令補全因遊戲改版暫停，請等 Dalamud 更新。";
+
     /// <summary>
     /// The place inside <c>UIModule::Update</c> where the game itself calls
     /// <c>CompletionModule::Update</c>. We read the four <c>UIModule</c> displacements straight out
@@ -229,12 +233,14 @@ internal sealed unsafe class DalamudCompletion : IInternalDisposableService
             Log.Error(
                 "Chat autocompletion for Dalamud/plugin commands has been disabled because the " +
                 "UIModule completion layout could not be verified against this client.");
+            FeatureDisabledEcho.Report(EchoKey, DisabledChatLine);
             return;
         }
 
         this.dalamudCategory = new EntryStrings("【Dalamud】");
 
-        this.SetupOpenCompletionHook();
+        if (!this.SetupOpenCompletionHook())
+            return;
 
         this.getSelectionHook = Hook<CompletionModule.Delegates.GetSelection>.FromAddress(
             (nint)this.GetCompletionModule(uiModule)->VirtualTable->GetSelection,
@@ -364,7 +370,8 @@ internal sealed unsafe class DalamudCompletion : IInternalDisposableService
     /// Installs the hook that repopulates the completion data just before the game opens the
     /// completion list.
     /// </summary>
-    private void SetupOpenCompletionHook()
+    /// <returns>Whether a hook was installed; if not, nothing else may be hooked either.</returns>
+    private bool SetupOpenCompletionHook()
     {
         var address = this.ResolveOpenCompletionCore();
         if (address != nint.Zero)
@@ -373,7 +380,7 @@ internal sealed unsafe class DalamudCompletion : IInternalDisposableService
                 address,
                 this.OpenCompletionCoreDetour);
             this.openCompletionCoreHook.Enable();
-            return;
+            return true;
         }
 
         // Last resort: upstream's hook point. It is dead code on the TC client, so this will not
@@ -383,11 +390,19 @@ internal sealed unsafe class DalamudCompletion : IInternalDisposableService
         Log.Error(
             "Could not locate the OpenCompletion core function; plugin commands will most likely " +
             "be missing from chat autocompletion. Falling back to AtkTextInput::OpenCompletion.");
+        FeatureDisabledEcho.Report(EchoKey, DisabledChatLine);
+
+        if (AtkTextInput.MemberFunctionPointers.OpenCompletion == null)
+        {
+            Log.Error("AtkTextInput::OpenCompletion is unresolved as well; chat autocompletion hooks nothing.");
+            return false;
+        }
 
         this.openSuggestionsHook = Hook<AtkTextInput.Delegates.OpenCompletion>.FromAddress(
             (nint)AtkTextInput.MemberFunctionPointers.OpenCompletion,
             this.OpenSuggestionsDetour);
         this.openSuggestionsHook.Enable();
+        return true;
     }
 
     /// <summary>
