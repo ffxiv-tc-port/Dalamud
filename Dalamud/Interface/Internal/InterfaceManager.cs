@@ -299,6 +299,7 @@ internal partial class InterfaceManager : IInternalDisposableService
     void IInternalDisposableService.DisposeService()
     {
         this.assertHandler.Dispose();
+        ImGuiCallbackExceptionLog.Uninstall();
 
         // Unload hooks from the framework thread if possible.
         // We're currently off the framework thread, as this function can only be called from
@@ -647,6 +648,7 @@ internal partial class InterfaceManager : IInternalDisposableService
             {
                 newBackend = new Dx11Win32Backend(swapChain);
                 this.assertHandler.Setup();
+                ImGuiCallbackExceptionLog.Install();
             }
             catch (DllNotFoundException ex)
             {
@@ -769,6 +771,8 @@ internal partial class InterfaceManager : IInternalDisposableService
 
     private void PostImGuiRender()
     {
+        ImGuiCallbackExceptionLog.FlushIfDue();
+
         while (this.runAfterImGuiRender.TryDequeue(out var action))
             action.InvokeSafely();
 

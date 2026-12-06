@@ -550,28 +550,68 @@ public unsafe partial class ImGui
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int InputTextCallbackStatic(ImGuiInputTextCallbackData* data)
     {
-        ref var dvps = ref PointerTuple.From<ImGuiInputTextCallbackDelegate>(data->UserData);
-        return dvps.Item1.Invoke(ref *data);
+        Delegate? callback = null;
+        try
+        {
+            ref var dvps = ref PointerTuple.From<ImGuiInputTextCallbackDelegate>(data->UserData);
+            callback = dvps.Item1;
+            return dvps.Item1.Invoke(ref *data);
+        }
+        catch (Exception ex)
+        {
+            ReportCallbackException(ex, callback);
+            return 0;
+        }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int InputTextCallbackPtrStatic(ImGuiInputTextCallbackData* data)
     {
-        ref var dvps = ref PointerTuple.From<ImGuiInputTextCallbackPtrDelegate>(data->UserData);
-        return dvps.Item1.Invoke(data);
+        Delegate? callback = null;
+        try
+        {
+            ref var dvps = ref PointerTuple.From<ImGuiInputTextCallbackPtrDelegate>(data->UserData);
+            callback = dvps.Item1;
+            return dvps.Item1.Invoke(data);
+        }
+        catch (Exception ex)
+        {
+            ReportCallbackException(ex, callback);
+            return 0;
+        }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int InputTextCallbackRefContextStatic(ImGuiInputTextCallbackData* data)
     {
-        ref var dvps = ref PointerTuple.From<ImGuiInputTextCallbackRefContextDelegate<object>, object>(data->UserData);
-        return dvps.Item1.Invoke(ref *data, ref dvps.Item2);
+        Delegate? callback = null;
+        try
+        {
+            ref var dvps = ref PointerTuple.From<ImGuiInputTextCallbackRefContextDelegate<object>, object>(data->UserData);
+            callback = dvps.Item1;
+            return dvps.Item1.Invoke(ref *data, ref dvps.Item2);
+        }
+        catch (Exception ex)
+        {
+            ReportCallbackException(ex, callback);
+            return 0;
+        }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int InputTextCallbackInContextStatic(ImGuiInputTextCallbackData* data)
     {
-        ref var dvps = ref PointerTuple.From<ImGuiInputTextCallbackInContextDelegate<object>, object>(data->UserData);
-        return dvps.Item1.Invoke(ref *data, in dvps.Item2);
+        Delegate? callback = null;
+        try
+        {
+            ref var dvps = ref PointerTuple.From<ImGuiInputTextCallbackInContextDelegate<object>, object>(data->UserData);
+            callback = dvps.Item1;
+            return dvps.Item1.Invoke(ref *data, in dvps.Item2);
+        }
+        catch (Exception ex)
+        {
+            ReportCallbackException(ex, callback);
+            return 0;
+        }
     }
 }
