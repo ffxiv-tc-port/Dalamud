@@ -63,7 +63,6 @@ internal class HappyHttpClient : IInternalDisposableService
                     },
                 },
             };
-            client.DefaultRequestHeaders.Add("X-Machine-Token", DeviceUtils.GetDeviceId());
             return client;
         }
     }
