@@ -65,65 +65,72 @@ internal class UiColorWidget : IDataWindowWidget
         ImGui.TableHeadersRow();
 
         var clipper = ImGui.ImGuiListClipper();
-        clipper.Begin(colors.Count, ImGui.GetFrameHeightWithSpacing());
-        while (clipper.Step())
+        try
         {
-            for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
+            clipper.Begin(colors.Count, ImGui.GetFrameHeightWithSpacing());
+            while (clipper.Step())
             {
-                var row = colors.GetRowAt(i);
-                UIColor? adjacentRow = null;
-                if (i + 1 < colors.Count)
+                for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
                 {
-                    var adjRow = colors.GetRowAt(i + 1);
-                    if (adjRow.RowId == row.RowId + 1)
+                    var row = colors.GetRowAt(i);
+                    UIColor? adjacentRow = null;
+                    if (i + 1 < colors.Count)
                     {
-                        adjacentRow = adjRow;
+                        var adjRow = colors.GetRowAt(i + 1);
+                        if (adjRow.RowId == row.RowId + 1)
+                        {
+                            adjacentRow = adjRow;
+                        }
                     }
+
+                    var id = row.RowId;
+
+                    ImGui.TableNextRow();
+
+                    ImGui.TableNextColumn();
+                    ImGui.AlignTextToFramePadding();
+                    ImGui.Text($"{id}");
+
+                    ImGui.TableNextColumn();
+                    ImGui.AlignTextToFramePadding();
+                    ImGui.PushID($"row{id}_dark");
+                    if (this.DrawColorColumn(row.Dark) &&
+                        adjacentRow.HasValue)
+                        DrawEdgePreview(id, row.Dark, adjacentRow.Value.Dark);
+                    ImGui.PopID();
+
+                    ImGui.TableNextColumn();
+                    ImGui.AlignTextToFramePadding();
+                    ImGui.PushID($"row{id}_light");
+                    if (this.DrawColorColumn(row.Light) &&
+                        adjacentRow.HasValue)
+                        DrawEdgePreview(id, row.Light, adjacentRow.Value.Light);
+                    ImGui.PopID();
+
+                    ImGui.TableNextColumn();
+                    ImGui.AlignTextToFramePadding();
+                    ImGui.PushID($"row{id}_classic");
+                    if (this.DrawColorColumn(row.ClassicFF) &&
+                        adjacentRow.HasValue)
+                        DrawEdgePreview(id, row.ClassicFF, adjacentRow.Value.ClassicFF);
+                    ImGui.PopID();
+
+                    ImGui.TableNextColumn();
+                    ImGui.AlignTextToFramePadding();
+                    ImGui.PushID($"row{id}_blue");
+                    if (this.DrawColorColumn(row.ClearBlue) &&
+                        adjacentRow.HasValue)
+                        DrawEdgePreview(id, row.ClearBlue, adjacentRow.Value.ClearBlue);
+                    ImGui.PopID();
                 }
-
-                var id = row.RowId;
-
-                ImGui.TableNextRow();
-
-                ImGui.TableNextColumn();
-                ImGui.AlignTextToFramePadding();
-                ImGui.Text($"{id}");
-
-                ImGui.TableNextColumn();
-                ImGui.AlignTextToFramePadding();
-                ImGui.PushID($"row{id}_dark");
-                if (this.DrawColorColumn(row.Dark) &&
-                    adjacentRow.HasValue)
-                    DrawEdgePreview(id, row.Dark, adjacentRow.Value.Dark);
-                ImGui.PopID();
-
-                ImGui.TableNextColumn();
-                ImGui.AlignTextToFramePadding();
-                ImGui.PushID($"row{id}_light");
-                if (this.DrawColorColumn(row.Light) &&
-                    adjacentRow.HasValue)
-                    DrawEdgePreview(id, row.Light, adjacentRow.Value.Light);
-                ImGui.PopID();
-
-                ImGui.TableNextColumn();
-                ImGui.AlignTextToFramePadding();
-                ImGui.PushID($"row{id}_classic");
-                if (this.DrawColorColumn(row.ClassicFF) &&
-                    adjacentRow.HasValue)
-                    DrawEdgePreview(id, row.ClassicFF, adjacentRow.Value.ClassicFF);
-                ImGui.PopID();
-
-                ImGui.TableNextColumn();
-                ImGui.AlignTextToFramePadding();
-                ImGui.PushID($"row{id}_blue");
-                if (this.DrawColorColumn(row.ClearBlue) &&
-                    adjacentRow.HasValue)
-                    DrawEdgePreview(id, row.ClearBlue, adjacentRow.Value.ClearBlue);
-                ImGui.PopID();
             }
         }
+        finally
+        {
+            clipper.End();
+            clipper.Destroy();
+        }
 
-        clipper.Destroy();
         ImGui.EndTable();
     }
 

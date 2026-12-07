@@ -211,33 +211,40 @@ internal unsafe class SeStringRendererTestWidget : IDataWindowWidget
                             throw new InvalidOperationException("Addon sheet not loaded.");
 
                 var clipper = ImGui.ImGuiListClipper();
-                clipper.Begin(addon.Count);
-                while (clipper.Step())
+                try
                 {
-                    for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
+                    clipper.Begin(addon.Count);
+                    while (clipper.Step())
                     {
-                        var row = addon.GetRowAt(i);
+                        for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
+                        {
+                            var row = addon.GetRowAt(i);
 
-                        ImGui.TableNextRow();
-                        ImGui.PushID(i);
+                            ImGui.TableNextRow();
+                            ImGui.PushID(i);
 
-                        ImGui.TableNextColumn();
-                        ImGui.AlignTextToFramePadding();
-                        ImGui.Text($"{row.RowId}");
+                            ImGui.TableNextColumn();
+                            ImGui.AlignTextToFramePadding();
+                            ImGui.Text($"{row.RowId}");
 
-                        ImGui.TableNextColumn();
-                        ImGui.AlignTextToFramePadding();
-                        ImGuiHelpers.SeStringWrapped(row.Text, this.style);
+                            ImGui.TableNextColumn();
+                            ImGui.AlignTextToFramePadding();
+                            ImGuiHelpers.SeStringWrapped(row.Text, this.style);
 
-                        ImGui.TableNextColumn();
-                        if (ImGui.Button("Print to Chat"u8))
-                            Service<ChatGui>.Get().Print(row.Text.ToDalamudString());
+                            ImGui.TableNextColumn();
+                            if (ImGui.Button("Print to Chat"u8))
+                                Service<ChatGui>.Get().Print(row.Text.ToDalamudString());
 
-                        ImGui.PopID();
+                            ImGui.PopID();
+                        }
                     }
                 }
+                finally
+                {
+                    clipper.End();
+                    clipper.Destroy();
+                }
 
-                clipper.Destroy();
                 ImGui.EndTable();
             }
         }

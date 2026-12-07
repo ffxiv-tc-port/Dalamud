@@ -198,76 +198,81 @@ internal class ConsoleWindow : Window, IDisposable
         var lastLinePosY = 0.0f;
         var logLineHeight = 0.0f;
 
-        this.clipperPtr.Begin(this.filteredLogEntries.Count);
-        while (this.clipperPtr.Step())
+        try
         {
-            for (var i = this.clipperPtr.DisplayStart; i < this.clipperPtr.DisplayEnd; i++)
+            this.clipperPtr.Begin(this.filteredLogEntries.Count);
+            while (this.clipperPtr.Step())
             {
-                var index = Math.Max(
-                    i - this.newRolledLines,
-                    0); // Prevents flicker effect. Also workaround to avoid negative indexes.
-                var line = this.filteredLogEntries[index];
-
-                if (!line.IsMultiline)
-                    ImGui.Separator();
-
-                if (line.SelectedForCopy)
+                for (var i = this.clipperPtr.DisplayStart; i < this.clipperPtr.DisplayEnd; i++)
                 {
-                    ImGui.PushStyleColor(ImGuiCol.Header, ImGuiColors.ParsedGrey);
-                    ImGui.PushStyleColor(ImGuiCol.HeaderActive, ImGuiColors.ParsedGrey);
-                    ImGui.PushStyleColor(ImGuiCol.HeaderHovered, ImGuiColors.ParsedGrey);
-                }
-                else
-                {
-                    ImGui.PushStyleColor(ImGuiCol.Header, GetColorForLogEventLevel(line.Level));
-                    ImGui.PushStyleColor(ImGuiCol.HeaderActive, GetColorForLogEventLevel(line.Level));
-                    ImGui.PushStyleColor(ImGuiCol.HeaderHovered, GetColorForLogEventLevel(line.Level));
-                }
+                    var index = Math.Max(
+                        i - this.newRolledLines,
+                        0); // Prevents flicker effect. Also workaround to avoid negative indexes.
+                    var line = this.filteredLogEntries[index];
 
-                ImGui.Selectable(
-                    "###console_null"u8,
-                    true,
-                    ImGuiSelectableFlags.AllowItemOverlap | ImGuiSelectableFlags.SpanAllColumns);
+                    if (!line.IsMultiline)
+                        ImGui.Separator();
 
-                // This must be after ImGui.Selectable, it uses ImGui.IsItem... functions
-                this.HandleCopyMode(i, line);
+                    if (line.SelectedForCopy)
+                    {
+                        ImGui.PushStyleColor(ImGuiCol.Header, ImGuiColors.ParsedGrey);
+                        ImGui.PushStyleColor(ImGuiCol.HeaderActive, ImGuiColors.ParsedGrey);
+                        ImGui.PushStyleColor(ImGuiCol.HeaderHovered, ImGuiColors.ParsedGrey);
+                    }
+                    else
+                    {
+                        ImGui.PushStyleColor(ImGuiCol.Header, GetColorForLogEventLevel(line.Level));
+                        ImGui.PushStyleColor(ImGuiCol.HeaderActive, GetColorForLogEventLevel(line.Level));
+                        ImGui.PushStyleColor(ImGuiCol.HeaderHovered, GetColorForLogEventLevel(line.Level));
+                    }
 
-                ImGui.SameLine();
+                    ImGui.Selectable(
+                        "###console_null"u8,
+                        true,
+                        ImGuiSelectableFlags.AllowItemOverlap | ImGuiSelectableFlags.SpanAllColumns);
 
-                ImGui.PopStyleColor(3);
+                    // This must be after ImGui.Selectable, it uses ImGui.IsItem... functions
+                    this.HandleCopyMode(i, line);
 
-                if (!line.IsMultiline)
-                {
-                    ImGui.Text(line.TimestampString);
                     ImGui.SameLine();
 
-                    ImGui.SetCursorPosX(cursorLogLevel);
-                    ImGui.Text(GetTextForLogEventLevel(line.Level));
-                    ImGui.SameLine();
-                }
+                    ImGui.PopStyleColor(3);
 
-                ImGui.SetCursorPosX(cursorLogLine);
-                line.HighlightMatches ??= (this.compiledLogHighlight ?? this.compiledLogFilter)?.Matches(line.Line);
-                if (line.HighlightMatches is { } matches)
-                {
-                    this.DrawHighlighted(
-                        line.Line,
-                        matches,
-                        ImGui.GetColorU32(ImGuiCol.Text),
-                        ImGui.GetColorU32(ImGuiColors.HealerGreen));
-                }
-                else
-                {
-                    ImGui.Text(line.Line);
-                }
+                    if (!line.IsMultiline)
+                    {
+                        ImGui.Text(line.TimestampString);
+                        ImGui.SameLine();
 
-                var currentLinePosY = ImGui.GetCursorPosY();
-                logLineHeight = currentLinePosY - lastLinePosY;
-                lastLinePosY = currentLinePosY;
+                        ImGui.SetCursorPosX(cursorLogLevel);
+                        ImGui.Text(GetTextForLogEventLevel(line.Level));
+                        ImGui.SameLine();
+                    }
+
+                    ImGui.SetCursorPosX(cursorLogLine);
+                    line.HighlightMatches ??= (this.compiledLogHighlight ?? this.compiledLogFilter)?.Matches(line.Line);
+                    if (line.HighlightMatches is { } matches)
+                    {
+                        this.DrawHighlighted(
+                            line.Line,
+                            matches,
+                            ImGui.GetColorU32(ImGuiCol.Text),
+                            ImGui.GetColorU32(ImGuiColors.HealerGreen));
+                    }
+                    else
+                    {
+                        ImGui.Text(line.Line);
+                    }
+
+                    var currentLinePosY = ImGui.GetCursorPosY();
+                    logLineHeight = currentLinePosY - lastLinePosY;
+                    lastLinePosY = currentLinePosY;
+                }
             }
         }
-
-        this.clipperPtr.End();
+        finally
+        {
+            this.clipperPtr.End();
+        }
 
         ImGui.PopFont();
 

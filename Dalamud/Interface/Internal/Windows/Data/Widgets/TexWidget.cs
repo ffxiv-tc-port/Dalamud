@@ -454,61 +454,68 @@ internal class TexWidget : IDataWindowWidget
         }
 
         var clipper = ImGui.ImGuiListClipper();
-        clipper.Begin(allBlames.Count);
-
-        while (clipper.Step())
+        try
         {
-            for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
+            clipper.Begin(allBlames.Count);
+
+            while (clipper.Step())
             {
-                var wrap = allBlames[i];
-                ImGui.TableNextRow();
-                ImGui.PushID(i);
-
-                ImGui.TableNextColumn();
-                ImGui.AlignTextToFramePadding();
-                this.TextColumnCopiable($"0x{wrap.ResourceAddress:X}", true, true);
-
-                ImGui.TableNextColumn();
-                if (ImGuiComponents.IconButton(FontAwesomeIcon.Save))
+                for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
                 {
-                    _ = Service<DevTextureSaveMenu>.Get().ShowTextureSaveMenuAsync(
-                        this.DisplayName,
-                        $"{wrap.Handle.Handle:X16}",
-                        Task.FromResult(wrap.CreateWrapSharingLowLevelResource()));
+                    var wrap = allBlames[i];
+                    ImGui.TableNextRow();
+                    ImGui.PushID(i);
+
+                    ImGui.TableNextColumn();
+                    ImGui.AlignTextToFramePadding();
+                    this.TextColumnCopiable($"0x{wrap.ResourceAddress:X}", true, true);
+
+                    ImGui.TableNextColumn();
+                    if (ImGuiComponents.IconButton(FontAwesomeIcon.Save))
+                    {
+                        _ = Service<DevTextureSaveMenu>.Get().ShowTextureSaveMenuAsync(
+                            this.DisplayName,
+                            $"{wrap.Handle.Handle:X16}",
+                            Task.FromResult(wrap.CreateWrapSharingLowLevelResource()));
+                    }
+
+                    if (ImGui.IsItemHovered())
+                    {
+                        ImGui.BeginTooltip();
+                        ImGui.Image(wrap.Handle, wrap.Size);
+                        ImGui.EndTooltip();
+                    }
+
+                    ImGui.TableNextColumn();
+                    this.TextColumnCopiable(wrap.Name, false, true);
+
+                    ImGui.TableNextColumn();
+                    this.TextColumnCopiable($"{wrap.Width:n0}", true, true);
+
+                    ImGui.TableNextColumn();
+                    this.TextColumnCopiable($"{wrap.Height:n0}", true, true);
+
+                    ImGui.TableNextColumn();
+                    this.TextColumnCopiable(Enum.GetName(wrap.Format)?[12..] ?? wrap.Format.ToString(), false, true);
+
+                    ImGui.TableNextColumn();
+                    var bytes = wrap.RawSpecs.EstimatedBytes;
+                    this.TextColumnCopiable(bytes < 0 ? "?" : $"{bytes:n0}", true, true);
+
+                    ImGui.TableNextColumn();
+                    lock (wrap.OwnerPlugins)
+                        this.TextColumnCopiable(string.Join(", ", wrap.OwnerPlugins.Select(static x => x.Name)), false, true);
+
+                    ImGui.PopID();
                 }
-
-                if (ImGui.IsItemHovered())
-                {
-                    ImGui.BeginTooltip();
-                    ImGui.Image(wrap.Handle, wrap.Size);
-                    ImGui.EndTooltip();
-                }
-
-                ImGui.TableNextColumn();
-                this.TextColumnCopiable(wrap.Name, false, true);
-
-                ImGui.TableNextColumn();
-                this.TextColumnCopiable($"{wrap.Width:n0}", true, true);
-
-                ImGui.TableNextColumn();
-                this.TextColumnCopiable($"{wrap.Height:n0}", true, true);
-
-                ImGui.TableNextColumn();
-                this.TextColumnCopiable(Enum.GetName(wrap.Format)?[12..] ?? wrap.Format.ToString(), false, true);
-
-                ImGui.TableNextColumn();
-                var bytes = wrap.RawSpecs.EstimatedBytes;
-                this.TextColumnCopiable(bytes < 0 ? "?" : $"{bytes:n0}", true, true);
-
-                ImGui.TableNextColumn();
-                lock (wrap.OwnerPlugins)
-                    this.TextColumnCopiable(string.Join(", ", wrap.OwnerPlugins.Select(static x => x.Name)), false, true);
-
-                ImGui.PopID();
             }
         }
+        finally
+        {
+            clipper.End();
+            clipper.Destroy();
+        }
 
-        clipper.Destroy();
         ImGui.EndTable();
 
         ImGuiHelpers.ScaledDummy(10);
@@ -543,95 +550,102 @@ internal class TexWidget : IDataWindowWidget
         ImGui.TableHeadersRow();
 
         var clipper = ImGui.ImGuiListClipper();
-        clipper.Begin(textures.Count);
-
-        using (var enu = textures.GetEnumerator())
+        try
         {
-            var row = 0;
-            while (clipper.Step())
+            clipper.Begin(textures.Count);
+
+            using (var enu = textures.GetEnumerator())
             {
-                var valid = true;
-                for (; row < clipper.DisplayStart && valid; row++)
-                    valid = enu.MoveNext();
-
-                if (!valid)
-                    break;
-
-                for (; row < clipper.DisplayEnd; row++)
+                var row = 0;
+                while (clipper.Step())
                 {
-                    valid = enu.MoveNext();
+                    var valid = true;
+                    for (; row < clipper.DisplayStart && valid; row++)
+                        valid = enu.MoveNext();
+
                     if (!valid)
                         break;
 
-                    ImGui.TableNextRow();
-
-                    if (enu.Current is not { } texture)
+                    for (; row < clipper.DisplayEnd; row++)
                     {
-                        // Should not happen
+                        valid = enu.MoveNext();
+                        if (!valid)
+                            break;
+
+                        ImGui.TableNextRow();
+
+                        if (enu.Current is not { } texture)
+                        {
+                            // Should not happen
+                            ImGui.TableNextColumn();
+                            ImGui.AlignTextToFramePadding();
+                            ImGui.Text("?"u8);
+                            continue;
+                        }
+
+                        var remain = texture.SelfReferenceExpiresInForDebug;
+                        ImGui.PushID(row);
+
                         ImGui.TableNextColumn();
                         ImGui.AlignTextToFramePadding();
-                        ImGui.Text("?"u8);
-                        continue;
+                        this.TextColumnCopiable($"{texture.InstanceIdForDebug:n0}", true, true);
+
+                        ImGui.TableNextColumn();
+                        this.TextColumnCopiable(texture.SourcePathForDebug, false, true);
+
+                        ImGui.TableNextColumn();
+                        this.TextColumnCopiable($"{texture.RefCountForDebug:n0}", true, true);
+
+                        ImGui.TableNextColumn();
+                        this.TextColumnCopiable(remain <= 0 ? "-" : $"{remain:00.000}", true, true);
+
+                        ImGui.TableNextColumn();
+                        if (ImGuiComponents.IconButton(FontAwesomeIcon.Save))
+                        {
+                            var name = Path.ChangeExtension(Path.GetFileName(texture.SourcePathForDebug), null);
+                            _ = Service<DevTextureSaveMenu>.Get().ShowTextureSaveMenuAsync(
+                                this.DisplayName,
+                                name,
+                                texture.RentAsync());
+                        }
+
+                        if (ImGui.IsItemHovered() && texture.GetWrapOrDefault(null) is { } immediate)
+                        {
+                            ImGui.BeginTooltip();
+                            ImGui.Image(immediate.Handle, immediate.Size);
+                            ImGui.EndTooltip();
+                        }
+
+                        ImGui.SameLine();
+                        if (ImGuiComponents.IconButton(FontAwesomeIcon.Sync))
+                            this.textureManager.InvalidatePaths(new[] { texture.SourcePathForDebug });
+                        if (ImGui.IsItemHovered())
+                            ImGui.SetTooltip($"Call {nameof(ITextureSubstitutionProvider.InvalidatePaths)}.");
+
+                        ImGui.SameLine();
+                        if (remain <= 0)
+                            ImGui.BeginDisabled();
+                        if (ImGuiComponents.IconButton(FontAwesomeIcon.Trash))
+                            texture.ReleaseSelfReference(true);
+                        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                            ImGui.SetTooltip("Release self-reference immediately."u8);
+                        if (remain <= 0)
+                            ImGui.EndDisabled();
+
+                        ImGui.PopID();
                     }
 
-                    var remain = texture.SelfReferenceExpiresInForDebug;
-                    ImGui.PushID(row);
-
-                    ImGui.TableNextColumn();
-                    ImGui.AlignTextToFramePadding();
-                    this.TextColumnCopiable($"{texture.InstanceIdForDebug:n0}", true, true);
-
-                    ImGui.TableNextColumn();
-                    this.TextColumnCopiable(texture.SourcePathForDebug, false, true);
-
-                    ImGui.TableNextColumn();
-                    this.TextColumnCopiable($"{texture.RefCountForDebug:n0}", true, true);
-
-                    ImGui.TableNextColumn();
-                    this.TextColumnCopiable(remain <= 0 ? "-" : $"{remain:00.000}", true, true);
-
-                    ImGui.TableNextColumn();
-                    if (ImGuiComponents.IconButton(FontAwesomeIcon.Save))
-                    {
-                        var name = Path.ChangeExtension(Path.GetFileName(texture.SourcePathForDebug), null);
-                        _ = Service<DevTextureSaveMenu>.Get().ShowTextureSaveMenuAsync(
-                            this.DisplayName,
-                            name,
-                            texture.RentAsync());
-                    }
-
-                    if (ImGui.IsItemHovered() && texture.GetWrapOrDefault(null) is { } immediate)
-                    {
-                        ImGui.BeginTooltip();
-                        ImGui.Image(immediate.Handle, immediate.Size);
-                        ImGui.EndTooltip();
-                    }
-
-                    ImGui.SameLine();
-                    if (ImGuiComponents.IconButton(FontAwesomeIcon.Sync))
-                        this.textureManager.InvalidatePaths(new[] { texture.SourcePathForDebug });
-                    if (ImGui.IsItemHovered())
-                        ImGui.SetTooltip($"Call {nameof(ITextureSubstitutionProvider.InvalidatePaths)}.");
-
-                    ImGui.SameLine();
-                    if (remain <= 0)
-                        ImGui.BeginDisabled();
-                    if (ImGuiComponents.IconButton(FontAwesomeIcon.Trash))
-                        texture.ReleaseSelfReference(true);
-                    if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-                        ImGui.SetTooltip("Release self-reference immediately."u8);
-                    if (remain <= 0)
-                        ImGui.EndDisabled();
-
-                    ImGui.PopID();
+                    if (!valid)
+                        break;
                 }
-
-                if (!valid)
-                    break;
             }
         }
+        finally
+        {
+            clipper.End();
+            clipper.Destroy();
+        }
 
-        clipper.Destroy();
         ImGui.EndTable();
 
         ImGuiHelpers.ScaledDummy(10);
