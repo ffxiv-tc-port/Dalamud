@@ -187,12 +187,13 @@ namespace Dalamud.Test.Plugin
                 context => holders = UnloadedContextHolders.Census(context, new(null, dataShare, null)),
                 asm => dataShare.GetOrCreateData(
                     "Census.Pairs",
+                    new DataCachePluginId("Census", Guid.Empty),
                     () => new[] { new KeyValuePair<int, object?>(0, null), new KeyValuePair<int, object?>(1, CallSide(asm, nameof(ReleaseProbePluginSide.NewState))) }));
             Assert.Contains(holders!, h => h.StartsWith("DataShare 'Census.Pairs'", StringComparison.Ordinal));
 
             var large = (DataShare)Activator.CreateInstance(typeof(DataShare), nonPublic: true)!;
-            large.GetOrCreateData("Census.ManyPairs", () => new KeyValuePair<string, string>[200_000]);
-            large.GetOrCreateData("Census.ManyTimes", () => new DateTime[200_000]);
+            large.GetOrCreateData("Census.ManyPairs", new DataCachePluginId("Census", Guid.Empty), () => new KeyValuePair<string, string>[200_000]);
+            large.GetOrCreateData("Census.ManyTimes", new DataCachePluginId("Census", Guid.Empty), () => new DateTime[200_000]);
             var empty = new AssemblyLoadContext("CensusBudget", isCollectible: true);
             try
             {
@@ -435,7 +436,7 @@ namespace Dalamud.Test.Plugin
         public static void HoldEverywhere(CallGateChannel subscribed, DataShare dataShare, Task waiting)
         {
             subscribed.Subscribe(new Action<int>(OnMessage));
-            dataShare.GetOrCreateData("Census.Data", () => new List<ProbeState> { new() });
+            dataShare.GetOrCreateData("Census.Data", new DataCachePluginId("Probe", Guid.Empty), () => new List<ProbeState> { new() });
             var state = new ProbeState();
             waiting.ContinueWith(_ => state.Last = 1, TaskScheduler.Default);
             LogOwnException();

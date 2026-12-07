@@ -44,6 +44,8 @@ internal sealed class DalamudPluginInterface : IDalamudPluginInterface, IDisposa
     private readonly PluginConfigurations configs;
     private readonly UiBuilder uiBuilder;
 
+    private DataCachePluginId? dataCachePluginId;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="DalamudPluginInterface"/> class.
     /// Set up the interface and populate all fields needed.
@@ -234,19 +236,19 @@ internal sealed class DalamudPluginInterface : IDalamudPluginInterface, IDisposa
 
     /// <inheritdoc/>
     public T GetOrCreateData<T>(string tag, Func<T> dataGenerator) where T : class
-        => Service<DataShare>.Get().GetOrCreateData(tag, dataGenerator);
+        => Service<DataShare>.Get().GetOrCreateData(tag, this.GetDataCachePluginId(), dataGenerator);
 
     /// <inheritdoc/>
     public void RelinquishData(string tag)
-        => Service<DataShare>.Get().RelinquishData(tag);
+        => Service<DataShare>.Get().RelinquishData(tag, this.GetDataCachePluginId());
 
     /// <inheritdoc/>
     public bool TryGetData<T>(string tag, [NotNullWhen(true)] out T? data) where T : class
-        => Service<DataShare>.Get().TryGetData(tag, out data);
+        => Service<DataShare>.Get().TryGetData(tag, this.GetDataCachePluginId(), out data);
 
     /// <inheritdoc/>
     public T? GetData<T>(string tag) where T : class
-        => Service<DataShare>.Get().GetData<T>(tag);
+        => Service<DataShare>.Get().GetData<T>(tag, this.GetDataCachePluginId());
 
     /// <inheritdoc/>
     public ICallGateProvider<TRet> GetIpcProvider<TRet>(string name)
@@ -482,5 +484,15 @@ internal sealed class DalamudPluginInterface : IDalamudPluginInterface, IDisposa
     private object[] GetPublicIocScopes(IEnumerable<object> scopedObjects)
     {
         return scopedObjects.Append(this).ToArray();
+    }
+
+    // Reused while the ID is unchanged so per-frame data share callers do not allocate.
+    private DataCachePluginId GetDataCachePluginId()
+    {
+        var current = this.dataCachePluginId;
+        if (current is not null && current.InternalName == this.plugin.InternalName && current.EffectiveWorkingId == this.plugin.EffectiveWorkingPluginId)
+            return current;
+
+        return this.dataCachePluginId = new(this.plugin.InternalName, this.plugin.EffectiveWorkingPluginId);
     }
 }
