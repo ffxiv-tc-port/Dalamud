@@ -34,17 +34,31 @@ internal sealed partial class FontAtlasFactory
     /// </summary>
     private class BuildToolkit : IFontAtlasBuildToolkitPreBuild, IFontAtlasBuildToolkitPostBuild, IDisposable
     {
+        private const string SymbolFallbackFamily = "Segoe UI Symbol";
+
         private static readonly ushort FontAwesomeIconMin =
             (ushort)Enum.GetValues<FontAwesomeIcon>().Where(x => x > 0).Min();
 
         private static readonly ushort FontAwesomeIconMax =
             (ushort)Enum.GetValues<FontAwesomeIcon>().Where(x => x > 0).Max();
 
+        // BMP only: the native ImGui is built with 16-bit ImWchar, so emoji planes cannot be drawn by any font.
+        private static readonly ushort[] SymbolFallbackGlyphRanges =
+        {
+            0x2190, 0x23FF, // Arrows, Mathematical Operators, Miscellaneous Technical
+            0x2460, 0x27BF, // Enclosed Alphanumerics, Box Drawing, Block Elements, Geometric Shapes, Misc Symbols, Dingbats
+            0x2B00, 0x2BFF, // Miscellaneous Symbols and Arrows
+            0,
+        };
+
+        private static bool symbolFallbackFailureLogged;
+
         private readonly DisposeSafety.ScopedFinalizer disposeAfterBuild = new();
         private readonly GamePrebakedFontHandle.HandleSubstance gameFontHandleSubstance;
         private readonly FontAtlasFactory factory;
         private readonly FontAtlasBuiltData data;
         private readonly List<Action> registeredPostBuildActions = new();
+        private readonly List<(ImFontPtr Font, float SizePx)> symbolFallbackTargets = new();
 
         /// <summary>
         /// Initializes a new instance of the <see cref="BuildToolkit"/> class.
@@ -589,6 +603,14 @@ internal sealed partial class FontAtlasFactory
                     GlyphRanges = default(FluentGlyphRangeBuilder).WithLanguage("zh-hans").BuildExact(),
                 });
             }
+
+            if (Service<DalamudConfiguration>.Get().EffectiveLanguage is "tw" or "zh"
+                && fontConfig.SizePx > 0
+                && !this.symbolFallbackTargets.Exists(x => x.Font == targetFont))
+            {
+                this.symbolFallbackTargets.Add((targetFont, fontConfig.SizePx));
+                this.RegisterPostBuild(() => this.AddZeroWidthVariationSelectors(targetFont));
+            }
         }
 
         public void PreBuildSubstances()
@@ -601,6 +623,8 @@ internal sealed partial class FontAtlasFactory
 
         public unsafe void PreBuild()
         {
+            this.AttachSymbolFallbackFonts();
+
             var configData = this.data.ConfigData;
             foreach (ref var config in configData.DataSpan)
             {
@@ -857,6 +881,103 @@ internal sealed partial class FontAtlasFactory
 
             if (rebuildLookupTable)
                 this.BuildLookupTable(font);
+        }
+
+        /// <summary>
+        /// Merges the symbol ranges of Segoe UI Symbol into the fonts queued by
+        /// <see cref="AttachExtraGlyphsForDalamudLanguage"/>. Never throws; a missing or unusable font leaves them as
+        /// they were.
+        /// </summary>
+        private void AttachSymbolFallbackFonts()
+        {
+            // Runs after every pre-build step so that this is the last merge source of each font: ImGui keeps the
+            // first glyph per codepoint and game glyphs are copied over after the build, so this only fills gaps.
+            if (this.symbolFallbackTargets.Count == 0)
+                return;
+
+            IFontId font;
+            try
+            {
+                var family = IFontFamilyId
+                             .ListSystemFonts(false)
+                             .FirstOrDefault(
+                                 x => x.EnglishName.Equals(
+                                     SymbolFallbackFamily,
+                                     StringComparison.InvariantCultureIgnoreCase));
+                if (family is null || family.Fonts.Count == 0)
+                    return;
+
+                font = family.Fonts[family.FindBestMatch(
+                           (int)DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_NORMAL,
+                           (int)DWRITE_FONT_STRETCH.DWRITE_FONT_STRETCH_NORMAL,
+                           (int)DWRITE_FONT_STYLE.DWRITE_FONT_STYLE_NORMAL)];
+            }
+            catch (Exception e)
+            {
+                this.LogSymbolFallbackFailureOnce(e);
+                return;
+            }
+
+            foreach (var (target, sizePx) in this.symbolFallbackTargets)
+            {
+                if (this.Fonts.IndexOf(target) < 0)
+                    continue;
+
+                try
+                {
+                    font.AddToBuildToolkit(
+                        this,
+                        new()
+                        {
+                            SizePx = sizePx,
+                            MergeFont = target,
+                            GlyphRanges = SymbolFallbackGlyphRanges,
+                        });
+                }
+                catch (Exception e)
+                {
+                    this.LogSymbolFallbackFailureOnce(e);
+                }
+            }
+        }
+
+        private void LogSymbolFallbackFailureOnce(Exception e)
+        {
+            if (symbolFallbackFailureLogged)
+                return;
+            symbolFallbackFailureLogged = true;
+            Log.Warning(
+                e,
+                "[{name}] Failed to merge {font}; those symbols stay missing",
+                this.data.Owner?.Name ?? "(error)",
+                SymbolFallbackFamily);
+        }
+
+        /// <summary>
+        /// Gives U+FE00..U+FE0F an invisible zero-width glyph when the font has none, so that an emoji variation
+        /// selector after a symbol does not draw a fallback box. No font on Windows maps these to an empty glyph.
+        /// </summary>
+        /// <param name="targetFont">The font queued at pre-build; skipped if no longer in this atlas.</param>
+        private unsafe void AddZeroWidthVariationSelectors(ImFontPtr targetFont)
+        {
+            if (targetFont.IsNull || this.Fonts.IndexOf(targetFont) < 0)
+                return;
+
+            var present = 0;
+            foreach (ref var glyph in targetFont.GlyphsWrapped().DataSpan)
+            {
+                if (glyph.Codepoint is >= 0xFE00 and <= 0xFE0F)
+                    present |= 1 << (glyph.Codepoint - 0xFE00);
+            }
+
+            for (var i = 0; i < 16; i++)
+            {
+                if ((present & (1 << i)) != 0)
+                    continue;
+                var codepoint = (ushort)(0xFE00 + i);
+                targetFont.AddGlyph((ImFontConfig*)null, codepoint, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+                targetFont.Mark4KPageUsedAfterGlyphAdd(codepoint);
+            }
         }
     }
 }
