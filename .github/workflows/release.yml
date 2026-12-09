@@ -13,7 +13,7 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: dalamud-release
@@ -26,6 +26,8 @@ env:
 
 jobs:
   build:
+    permissions:
+      contents: write
     # C++ 專案是 v145 工具組（VS 2026）；windows-latest 目前是 windows-2025-vs2026 映像。
     runs-on: windows-latest
     timeout-minutes: 90
@@ -36,6 +38,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           submodules: recursive
           fetch-depth: 0
 
