@@ -389,6 +389,7 @@ internal sealed class Framework : IInternalDisposableService, IFramework
         this.updateHook.Dispose();
         this.destroyHook.Dispose();
         this.StopAllocationSampler();
+        this.gcPauseMonitor.Dispose();
 
         this.updateStopwatch.Reset();
         StatsStopwatch.Reset();

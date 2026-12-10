@@ -82,7 +82,7 @@ namespace Dalamud.Test.Utility
         [Fact]
         public void AGen0CollectionIsSampled()
         {
-            var monitor = new GcPauseMonitor(Stopwatch.GetTimestamp());
+            using var monitor = new GcPauseMonitor(Stopwatch.GetTimestamp());
 
             GC.Collect(0, GCCollectionMode.Forced, blocking: true);
             monitor.Poll(Stopwatch.GetTimestamp());
@@ -98,7 +98,7 @@ namespace Dalamud.Test.Utility
         [InlineData(2)]
         public void AHigherCollectionIsNotSampled(int generation)
         {
-            var monitor = new GcPauseMonitor(Stopwatch.GetTimestamp());
+            using var monitor = new GcPauseMonitor(Stopwatch.GetTimestamp());
 
             GC.Collect(generation, GCCollectionMode.Forced, blocking: true);
             var mine = GC.GetGCMemoryInfo(GCKind.Any);
