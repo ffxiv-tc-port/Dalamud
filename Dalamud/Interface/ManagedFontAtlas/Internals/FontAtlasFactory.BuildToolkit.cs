@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text.Unicode;
 
 using Dalamud.Bindings.ImGui;
 using Dalamud.Configuration.Internal;
@@ -592,11 +593,19 @@ internal sealed partial class FontAtlasFactory
             {
                 this.AttachWindowsDefaultFont(CultureInfo.GetCultureInfo("zh-hant"), fontConfig with
                 {
-                    GlyphRanges = default(FluentGlyphRangeBuilder).WithLanguage("zh-hant").BuildExact(),
+                    GlyphRanges = WithChineseUiSymbols(default(FluentGlyphRangeBuilder).WithLanguage("zh-hant"))
+                        .BuildExact(),
                 });
             }
-            else if (Service<DalamudConfiguration>.Get().EffectiveLanguage == "zh"
-                     || Service<DalamudIme>.GetNullable()?.EncounteredHan is true)
+            else if (Service<DalamudConfiguration>.Get().EffectiveLanguage == "zh")
+            {
+                this.AttachWindowsDefaultFont(CultureInfo.GetCultureInfo("zh-hans"), fontConfig with
+                {
+                    GlyphRanges = WithChineseUiSymbols(default(FluentGlyphRangeBuilder).WithLanguage("zh-hans"))
+                        .BuildExact(),
+                });
+            }
+            else if (Service<DalamudIme>.GetNullable()?.EncounteredHan is true)
             {
                 this.AttachWindowsDefaultFont(CultureInfo.GetCultureInfo("zh-hans"), fontConfig with
                 {
@@ -882,6 +891,27 @@ internal sealed partial class FontAtlasFactory
             if (rebuildLookupTable)
                 this.BuildLookupTable(font);
         }
+
+        /// <summary>
+        /// Adds the non-ideograph blocks that a Chinese UI needs but the game AXIS font partly lacks: bopomofo with its
+        /// tone marks, CJK punctuation, vertical punctuation, and fullwidth forms. Taken from the same Windows font as
+        /// the ideographs; game glyphs are copied over after the build, so codepoints the game has keep its look.
+        /// </summary>
+        /// <param name="builder">The builder holding the ideograph ranges.</param>
+        /// <returns>The builder with the extra ranges.</returns>
+        private static FluentGlyphRangeBuilder WithChineseUiSymbols(FluentGlyphRangeBuilder builder) =>
+            builder
+                .With(0x02C7) // ˇ
+                .With(0x02C9, 0x02CB) // ˉ ˊ ˋ
+                .With(0x02D9) // ˙
+                .With(0x02EA, 0x02EB) // yin/yang departing tone marks
+                .With(
+                    UnicodeRanges.CjkSymbolsandPunctuation,
+                    UnicodeRanges.Bopomofo,
+                    UnicodeRanges.BopomofoExtended)
+                .With(
+                    UnicodeRanges.CjkCompatibilityForms,
+                    UnicodeRanges.HalfwidthandFullwidthForms);
 
         /// <summary>
         /// Merges the symbol ranges of Segoe UI Symbol into the fonts queued by
