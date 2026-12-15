@@ -343,42 +343,72 @@ public static unsafe partial class ImGui
     [UnmanagedCallersOnly]
     private static bool PopulateUtf8BufferRefContextStatic(void* data, int index, byte** text)
     {
+        Delegate? callback = null;
+        try
+        {
 #pragma warning disable CS8500 // This takes the address of, gets the size of, or declares a pointer to a managed type
-        ref var s = ref PointerTuple.From<PopulateAutoUtf8BufferRefContextDelegate<object>, ImU8String, object>(data);
-        s.Item2.Recycle();
-        s.Item2 = s.Item1.Invoke(ref s.Item3, index);
-        if (s.Item2.IsNull)
-            return false;
-        *text = (byte*)Unsafe.AsPointer(ref Unsafe.AsRef(in s.Item2.GetPinnableNullTerminatedReference()));
-        return true;
+            ref var s = ref PointerTuple.From<PopulateAutoUtf8BufferRefContextDelegate<object>, ImU8String, object>(data);
+            callback = s.Item1;
+            s.Item2.Recycle();
+            s.Item2 = s.Item1.Invoke(ref s.Item3, index);
+            if (s.Item2.IsNull)
+                return false;
+            *text = (byte*)Unsafe.AsPointer(ref Unsafe.AsRef(in s.Item2.GetPinnableNullTerminatedReference()));
+            return true;
 #pragma warning restore CS8500 // This takes the address of, gets the size of, or declares a pointer to a managed type
+        }
+        catch (Exception ex)
+        {
+            ReportCallbackException(ex, callback);
+            return false;
+        }
     }
 
     [UnmanagedCallersOnly]
     private static bool PopulateUtf8BufferInContextStatic(void* data, int index, byte** text)
     {
+        Delegate? callback = null;
+        try
+        {
 #pragma warning disable CS8500 // This takes the address of, gets the size of, or declares a pointer to a managed type
-        ref var s = ref PointerTuple.From<PopulateAutoUtf8BufferInContextDelegate<object>, ImU8String, object>(data);
-        s.Item2.Recycle();
-        s.Item2 = s.Item1.Invoke(s.Item3, index);
-        if (s.Item2.IsNull)
-            return false;
-        *text = (byte*)Unsafe.AsPointer(ref Unsafe.AsRef(in s.Item2.GetPinnableNullTerminatedReference()));
-        return true;
+            ref var s = ref PointerTuple.From<PopulateAutoUtf8BufferInContextDelegate<object>, ImU8String, object>(data);
+            callback = s.Item1;
+            s.Item2.Recycle();
+            s.Item2 = s.Item1.Invoke(s.Item3, index);
+            if (s.Item2.IsNull)
+                return false;
+            *text = (byte*)Unsafe.AsPointer(ref Unsafe.AsRef(in s.Item2.GetPinnableNullTerminatedReference()));
+            return true;
 #pragma warning restore CS8500 // This takes the address of, gets the size of, or declares a pointer to a managed type
+        }
+        catch (Exception ex)
+        {
+            ReportCallbackException(ex, callback);
+            return false;
+        }
     }
 
     [UnmanagedCallersOnly]
     private static bool PopulateUtf8BufferStatic(void* data, int index, byte** text)
     {
+        Delegate? callback = null;
+        try
+        {
 #pragma warning disable CS8500 // This takes the address of, gets the size of, or declares a pointer to a managed type
-        ref var s = ref PointerTuple.From<PopulateAutoUtf8BufferDelegate, ImU8String>(data);
-        s.Item2.Recycle();
-        s.Item2 = s.Item1.Invoke(index);
-        if (s.Item2.IsNull)
-            return false;
-        *text = (byte*)Unsafe.AsPointer(ref Unsafe.AsRef(in s.Item2.GetPinnableNullTerminatedReference()));
-        return true;
+            ref var s = ref PointerTuple.From<PopulateAutoUtf8BufferDelegate, ImU8String>(data);
+            callback = s.Item1;
+            s.Item2.Recycle();
+            s.Item2 = s.Item1.Invoke(index);
+            if (s.Item2.IsNull)
+                return false;
+            *text = (byte*)Unsafe.AsPointer(ref Unsafe.AsRef(in s.Item2.GetPinnableNullTerminatedReference()));
+            return true;
 #pragma warning restore CS8500 // This takes the address of, gets the size of, or declares a pointer to a managed type
+        }
+        catch (Exception ex)
+        {
+            ReportCallbackException(ex, callback);
+            return false;
+        }
     }
 }

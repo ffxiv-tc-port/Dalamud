@@ -12,6 +12,7 @@ using Dalamud.Game;
 using Dalamud.Plugin.Internal;
 using Dalamud.Storage;
 using Dalamud.Utility;
+using Dalamud.Utility.Internal;
 using Dalamud.Utility.Timing;
 using Serilog;
 using Windows.Win32.Foundation;
@@ -76,6 +77,14 @@ internal sealed unsafe class Dalamud : IServiceType
         // Set up FFXIVClientStructs
         this.SetupClientStructsResolver(cacheDir);
 
+        if (!CoreAddressPreflight.Check(scanner, this.StartInfo.GameVersion, StartupDialog.ShowError))
+        {
+            KickoffGameThread();
+            return;
+        }
+
+        this.ServicesStarted = true;
+
         void KickoffGameThread()
         {
             Log.Verbose("=============== GAME THREAD KICKOFF ===============");
@@ -90,9 +99,7 @@ internal sealed unsafe class Dalamud : IServiceType
             if (Interlocked.CompareExchange(ref shownServiceError, 1, 0) != 0)
                 return;
 
-            Util.Fatal(
-                $"Dalamud failed to load all necessary services.\nThe game will continue, but you may not be able to use plugins.\n\n{t.Exception}",
-                "Dalamud", false);
+            Util.Fatal(ServiceFailureNotice.Format(t.Exception), ServiceFailureNotice.Caption, false);
         }
 
         ServiceManager.InitializeEarlyLoadableServices()
@@ -121,15 +128,35 @@ internal sealed unsafe class Dalamud : IServiceType
         SetExceptionHandler(this.DefaultExceptionFilter);
         Log.Debug($"SE default exception filter at {new IntPtr(this.DefaultExceptionFilter):X}");
 
-        var debugSig = "40 55 53 57 48 8D AC 24 70 AD FF FF";
-        this.DebugExceptionFilter = Service<TargetSigScanner>.Get().ScanText(debugSig);
-        Log.Debug($"SE debug exception filter at {this.DebugExceptionFilter.ToInt64():X}");
+        // The services are already loading: a throw here would end this thread with nobody left to unload them, so a
+        // missing filter only disables its developer menu item.
+        const string debugSig = "40 55 53 57 48 8D AC 24 70 AD FF FF";
+        if (scanner.TryScanText(debugSig, out var debugFilter))
+        {
+            this.DebugExceptionFilter = debugFilter;
+            Log.Debug($"SE debug exception filter at {this.DebugExceptionFilter.ToInt64():X}");
+        }
+        else
+        {
+            Log.Warning("SE debug exception filter not found; the developer menu cannot switch to it this session");
+        }
     }
 
     /// <summary>
     /// Gets the start information for this Dalamud instance.
     /// </summary>
     internal DalamudStartInfo StartInfo { get; private set; }
+
+    /// <summary>
+    /// Gets a value indicating whether the services were started; false when the core address check stopped Dalamud,
+    /// in which case nothing is hooked and there is nothing to unload.
+    /// </summary>
+    internal bool ServicesStarted { get; private set; }
+
+    /// <summary>
+    /// Gets a value indicating whether the game's debug exception filter was found.
+    /// </summary>
+    internal bool HasDebugExceptionFilter => this.DebugExceptionFilter != 0;
 
     /// <summary>
     /// Gets location of stored assets.
@@ -194,10 +221,18 @@ internal sealed unsafe class Dalamud : IServiceType
         SetExceptionHandler(this.DefaultExceptionFilter);
 
     /// <summary>
-    /// Replace the current exception handler with a debug one.
+    /// Replace the current exception handler with a debug one. Does nothing if the game's debug filter was not found.
     /// </summary>
-    internal void UseDebugExceptionHandler() =>
+    internal void UseDebugExceptionHandler()
+    {
+        if (!this.HasDebugExceptionFilter)
+        {
+            Log.Warning("SE debug exception filter was not found; keeping the current exception handler");
+            return;
+        }
+
         SetExceptionHandler(this.DebugExceptionFilter);
+    }
 
     /// <summary>
     /// Disable the current exception handler.
@@ -225,5 +260,7 @@ internal sealed unsafe class Dalamud : IServiceType
             FFXIVClientStructs.Interop.Generated.Addresses.Register();
             InteropGenerator.Runtime.Resolver.GetInstance.Resolve();
         }
+
+        ClientStructsAddressReport.Report(InteropGenerator.Runtime.Resolver.GetInstance.Addresses);
     }
 }

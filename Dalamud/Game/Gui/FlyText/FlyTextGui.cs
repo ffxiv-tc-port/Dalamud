@@ -8,11 +8,13 @@ using Dalamud.IoC;
 using Dalamud.IoC.Internal;
 using Dalamud.Memory;
 using Dalamud.Plugin.Services;
+using Dalamud.Utility.Internal;
 
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 
 using Serilog;
+using Serilog.Events;
 
 namespace Dalamud.Game.Gui.FlyText;
 
@@ -22,17 +24,23 @@ namespace Dalamud.Game.Gui.FlyText;
 [ServiceManager.EarlyLoadedService]
 internal sealed class FlyTextGui : IInternalDisposableService, IFlyTextGui
 {
+    private static readonly DetourFault CreateFlyTextFault = new("FlyTextGui.CreateFlyText", "顯示戰鬥飛字（插件修改）");
+
     /// <summary>
     /// The hook that fires when the game creates a fly text element.
     /// </summary>
-    private readonly Hook<AddonFlyText.Delegates.CreateFlyText> createFlyTextHook;
+    // Null when the address is missing or misplaced: FlyTextCreated then never fires.
+    private readonly Hook<AddonFlyText.Delegates.CreateFlyText>? createFlyTextHook;
 
     [ServiceManager.ServiceConstructor]
     private unsafe FlyTextGui(TargetSigScanner sigScanner)
     {
-        this.createFlyTextHook = Hook<AddonFlyText.Delegates.CreateFlyText>.FromAddress(AddonFlyText.Addresses.CreateFlyText.Value, this.CreateFlyTextDetour);
+        var targets = HookTargets.For(nameof(FlyTextGui), sigScanner);
+        var createFlyText = FindHookTarget(targets);
+        this.createFlyTextHook = createFlyText != 0 ? Hook<AddonFlyText.Delegates.CreateFlyText>.FromAddress(createFlyText, this.CreateFlyTextDetour) : null;
+        targets.ReportDisabled();
 
-        this.createFlyTextHook.Enable();
+        this.createFlyTextHook?.Enable();
     }
 
     /// <inheritdoc/>
@@ -43,7 +51,7 @@ internal sealed class FlyTextGui : IInternalDisposableService, IFlyTextGui
     /// </summary>
     void IInternalDisposableService.DisposeService()
     {
-        this.createFlyTextHook.Dispose();
+        this.createFlyTextHook?.Dispose();
     }
 
     /// <inheritdoc/>
@@ -53,13 +61,37 @@ internal sealed class FlyTextGui : IInternalDisposableService, IFlyTextGui
         var numOffset = 161u;
         var strOffset = 28u;
 
-        var flytext = (AddonFlyText*)RaptureAtkUnitManager.Instance()->GetAddonByName("_FlyText");
+        // RaptureAtkUnitManager.Instance() is a hand-written wrapper over RaptureAtkModule.Instance()
+        // and returns null whenever that module does not exist yet.
+        var atkUnitManager = RaptureAtkUnitManager.Instance();
+        if (atkUnitManager == null)
+            return;
+
+        var flytext = (AddonFlyText*)atkUnitManager->GetAddonByName("_FlyText");
         if (flytext == null)
             return;
 
-        // Get the number and string arrays we need
-        var numArray = AtkStage.Instance()->GetNumberArrayData(NumberArrayType.FlyText);
-        var strArray = AtkStage.Instance()->GetStringArrayData(StringArrayType.FlyText);
+        // Get the number and string arrays we need.
+        // AtkStage.Instance() resolves a [StaticAddress(..., isPointer: true)] slot, so the static
+        // address holds a pointer that is null until the stage has been created, and the array
+        // getters can return null in their own right. Dereferencing either raises an
+        // AccessViolationException, a corrupted-state exception no try/catch can recover from.
+        var stage = AtkStage.Instance();
+        if (stage == null)
+            return;
+
+        // GetNumberArrayData(type)/GetStringArrayData(type) are convenience overloads that expand to
+        // GetXArrayData()[(int)type] - the table pointer itself is dereferenced before the null check
+        // below could run, so resolve the tables first and check them in their own right.
+        var numArrayTable = stage->GetNumberArrayData();
+        var strArrayTable = stage->GetStringArrayData();
+        if (numArrayTable == null || strArrayTable == null)
+            return;
+
+        var numArray = numArrayTable[(int)NumberArrayType.FlyText];
+        var strArray = strArrayTable[(int)StringArrayType.FlyText];
+        if (numArray == null || strArray == null)
+            return;
 
         // Write the values to the arrays using a known valid flytext region
         numArray->IntArray[numOffset + 0] = 1; // Some kind of "Enabled" flag for this section
@@ -79,6 +111,14 @@ internal sealed class FlyTextGui : IInternalDisposableService, IFlyTextGui
         flytext->AddFlyText(actorIndex, 1, numArray, numOffset, 10, strArray, strOffset, 2, 0);
     }
 
+    /// <summary>
+    /// Checks the address of the fly text hook.
+    /// </summary>
+    /// <param name="targets">The checks.</param>
+    /// <returns>AddonFlyText.CreateFlyText, or 0 if left out.</returns>
+    internal static nint FindHookTarget(HookTargets targets)
+        => targets.Function("AddonFlyText.CreateFlyText", "戰鬥飛字事件（插件讀取或修改飛字）", AddonFlyText.Addresses.CreateFlyText.Value);
+
     private unsafe nint CreateFlyTextDetour(
         AddonFlyText* thisPtr,
         int kind,
@@ -92,6 +132,9 @@ internal sealed class FlyTextGui : IInternalDisposableService, IFlyTextGui
         float yOffset)
     {
         var retVal = nint.Zero;
+
+        // Set right before Original is called or deliberately skipped; the catch block calls it only if neither happened.
+        var originalDone = false;
         try
         {
             Log.Verbose("[FlyText] Enter CreateFlyText detour!");
@@ -111,10 +154,15 @@ internal sealed class FlyTextGui : IInternalDisposableService, IFlyTextGui
             var originalText1 = tmpText1.EncodeWithNullTerminator();
             var originalText2 = tmpText2.EncodeWithNullTerminator();
 
-            Log.Verbose($"[FlyText] Called with addonFlyText({(nint)thisPtr:X}) " +
-                        $"kind({kind}) val1({val1}) val2({val2}) damageTypeIcon({damageTypeIcon}) " +
-                        $"text1({(nint)text1:X}, \"{tmpText1}\") text2({(nint)text2:X}, \"{tmpText2}\") " +
-                        $"color({color:X}) icon({icon}) yOffset({yOffset})");
+            // Built only when written: this runs for every fly text.
+            if (Log.IsEnabled(LogEventLevel.Verbose))
+            {
+                Log.Verbose($"[FlyText] Called with addonFlyText({(nint)thisPtr:X}) " +
+                            $"kind({kind}) val1({val1}) val2({val2}) damageTypeIcon({damageTypeIcon}) " +
+                            $"text1({(nint)text1:X}, \"{tmpText1}\") text2({(nint)text2:X}, \"{tmpText2}\") " +
+                            $"color({color:X}) icon({icon}) yOffset({yOffset})");
+            }
+
             Log.Verbose("[FlyText] Calling flytext events!");
             foreach (var d in Delegate.EnumerateInvocationList(this.FlyTextCreated))
             {
@@ -145,11 +193,13 @@ internal sealed class FlyTextGui : IInternalDisposableService, IFlyTextGui
 
                 // Returning null to AddFlyText from CreateFlyText will result
                 // in the operation being dropped entirely.
+                originalDone = true;
                 return IntPtr.Zero;
             }
 
-            var maybeModifiedText1 = tmpText1.EncodeWithNullTerminator();
-            var maybeModifiedText2 = tmpText2.EncodeWithNullTerminator();
+            // Unchanged bytes reuse the first encoding, so only a text that differs is encoded again.
+            var maybeModifiedText1 = SeString.EncodesTo(tmpText1, originalText1) ? originalText1 : tmpText1.EncodeWithNullTerminator();
+            var maybeModifiedText2 = SeString.EncodesTo(tmpText2, originalText2) ? originalText2 : tmpText2.EncodeWithNullTerminator();
 
             // Check if any values have changed
             var dirty = (int)tmpKind != kind ||
@@ -166,7 +216,8 @@ internal sealed class FlyTextGui : IInternalDisposableService, IFlyTextGui
             if (!dirty)
             {
                 Log.Verbose("[FlyText] Calling flytext with original args.");
-                return this.createFlyTextHook.Original(thisPtr, kind, val1, val2, text2, color, icon,
+                originalDone = true;
+                return this.createFlyTextHook!.Original(thisPtr, kind, val1, val2, text2, color, icon,
                                                        damageTypeIcon, text1, yOffset);
             }
 
@@ -176,7 +227,8 @@ internal sealed class FlyTextGui : IInternalDisposableService, IFlyTextGui
             Marshal.Copy(maybeModifiedText2, 0, pText2, maybeModifiedText2.Length);
             Log.Verbose("[FlyText] Allocated and set strings.");
 
-            retVal = this.createFlyTextHook.Original(
+            originalDone = true;
+            retVal = this.createFlyTextHook!.Original(
                 thisPtr,
                 (int)tmpKind,
                 tmpVal1,
@@ -206,7 +258,9 @@ internal sealed class FlyTextGui : IInternalDisposableService, IFlyTextGui
         }
         catch (Exception e)
         {
-            Log.Error(e, "Exception occurred in CreateFlyTextDetour!");
+            CreateFlyTextFault.Report(e);
+            if (!originalDone)
+                retVal = this.createFlyTextHook!.Original(thisPtr, kind, val1, val2, text2, color, icon, damageTypeIcon, text1, yOffset);
         }
 
         return retVal;

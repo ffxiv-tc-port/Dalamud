@@ -679,41 +679,47 @@ public sealed class SingleFontChooserDialog : IDisposable
         if (ImGui.BeginChild("##familyList"u8, ImGui.GetContentRegionAvail()))
         {
             var clipper = ImGui.ImGuiListClipper();
-            var lineHeight = ImGui.GetTextLineHeightWithSpacing();
-
-            if ((changed || this.firstDrawAfterRefresh) && this.selectedFamilyIndex != -1)
+            try
             {
-                ImGui.SetScrollY(
-                    (lineHeight * this.selectedFamilyIndex) -
-                    ((ImGui.GetContentRegionAvail().Y - lineHeight) / 2));
-            }
+                var lineHeight = ImGui.GetTextLineHeightWithSpacing();
 
-            clipper.Begin(families.Count, lineHeight);
-            while (clipper.Step())
-            {
-                for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
+                if ((changed || this.firstDrawAfterRefresh) && this.selectedFamilyIndex != -1)
                 {
-                    if (i < 0)
-                    {
-                        ImGui.Text(" "u8);
-                        continue;
-                    }
+                    ImGui.SetScrollY(
+                        (lineHeight * this.selectedFamilyIndex) -
+                        ((ImGui.GetContentRegionAvail().Y - lineHeight) / 2));
+                }
 
-                    var selected = this.selectedFamilyIndex == i;
-                    if (ImGui.Selectable(
-                            this.ExtractName(families[i]),
-                            ref selected,
-                            ImGuiSelectableFlags.DontClosePopups))
+                clipper.Begin(families.Count, lineHeight);
+                while (clipper.Step())
+                {
+                    for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
                     {
-                        this.selectedFamilyIndex = families.IndexOf(families[i]);
-                        this.familySearch = this.ExtractName(families[i]);
-                        this.setFocusOn = 0;
-                        changed = true;
+                        if (i < 0)
+                        {
+                            ImGui.Text(" "u8);
+                            continue;
+                        }
+
+                        var selected = this.selectedFamilyIndex == i;
+                        if (ImGui.Selectable(
+                                this.ExtractName(families[i]),
+                                ref selected,
+                                ImGuiSelectableFlags.DontClosePopups))
+                        {
+                            this.selectedFamilyIndex = families.IndexOf(families[i]);
+                            this.familySearch = this.ExtractName(families[i]);
+                            this.setFocusOn = 0;
+                            changed = true;
+                        }
                     }
                 }
             }
-
-            clipper.Destroy();
+            finally
+            {
+                clipper.End();
+                clipper.Destroy();
+            }
         }
 
         if (changed && this.selectedFamilyIndex >= 0)
@@ -846,41 +852,47 @@ public sealed class SingleFontChooserDialog : IDisposable
         if (ImGui.BeginChild("##fontList"u8))
         {
             var clipper = ImGui.ImGuiListClipper();
-            var lineHeight = ImGui.GetTextLineHeightWithSpacing();
-
-            if ((changed || this.firstDrawAfterRefresh) && this.selectedFontIndex != -1)
+            try
             {
-                ImGui.SetScrollY(
-                    (lineHeight * this.selectedFontIndex) -
-                    ((ImGui.GetContentRegionAvail().Y - lineHeight) / 2));
-            }
+                var lineHeight = ImGui.GetTextLineHeightWithSpacing();
 
-            clipper.Begin(fonts.Count, lineHeight);
-            while (clipper.Step())
-            {
-                for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
+                if ((changed || this.firstDrawAfterRefresh) && this.selectedFontIndex != -1)
                 {
-                    if (i < 0)
-                    {
-                        ImGui.Text(" "u8);
-                        continue;
-                    }
+                    ImGui.SetScrollY(
+                        (lineHeight * this.selectedFontIndex) -
+                        ((ImGui.GetContentRegionAvail().Y - lineHeight) / 2));
+                }
 
-                    var selected = this.selectedFontIndex == i;
-                    if (ImGui.Selectable(
-                            this.ExtractName(fonts[i]),
-                            ref selected,
-                            ImGuiSelectableFlags.DontClosePopups))
+                clipper.Begin(fonts.Count, lineHeight);
+                while (clipper.Step())
+                {
+                    for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
                     {
-                        this.selectedFontIndex = fonts.IndexOf(fonts[i]);
-                        this.fontSearch = this.ExtractName(fonts[i]);
-                        this.setFocusOn = 1;
-                        changed = true;
+                        if (i < 0)
+                        {
+                            ImGui.Text(" "u8);
+                            continue;
+                        }
+
+                        var selected = this.selectedFontIndex == i;
+                        if (ImGui.Selectable(
+                                this.ExtractName(fonts[i]),
+                                ref selected,
+                                ImGuiSelectableFlags.DontClosePopups))
+                        {
+                            this.selectedFontIndex = fonts.IndexOf(fonts[i]);
+                            this.fontSearch = this.ExtractName(fonts[i]);
+                            this.setFocusOn = 1;
+                            changed = true;
+                        }
                     }
                 }
             }
-
-            clipper.Destroy();
+            finally
+            {
+                clipper.End();
+                clipper.Destroy();
+            }
         }
 
         ImGui.EndChild();
@@ -950,40 +962,46 @@ public sealed class SingleFontChooserDialog : IDisposable
         if (ImGui.BeginChild("##fontSizeList"u8))
         {
             var clipper = ImGui.ImGuiListClipper();
-            var lineHeight = ImGui.GetTextLineHeightWithSpacing();
-
-            if (changed && this.selectedFontIndex != -1)
+            try
             {
-                ImGui.SetScrollY(
-                    (lineHeight * this.selectedFontIndex) -
-                    ((ImGui.GetContentRegionAvail().Y - lineHeight) / 2));
-            }
+                var lineHeight = ImGui.GetTextLineHeightWithSpacing();
 
-            clipper.Begin(FontSizeList.Length, lineHeight);
-            while (clipper.Step())
-            {
-                for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
+                if (changed && this.selectedFontIndex != -1)
                 {
-                    if (i < 0)
-                    {
-                        ImGui.Text(" "u8);
-                        continue;
-                    }
+                    ImGui.SetScrollY(
+                        (lineHeight * this.selectedFontIndex) -
+                        ((ImGui.GetContentRegionAvail().Y - lineHeight) / 2));
+                }
 
-                    var selected = Equals(FontSizeList[i].Value, this.selectedFont.SizePt);
-                    if (ImGui.Selectable(
-                            FontSizeList[i].Name,
-                            ref selected,
-                            ImGuiSelectableFlags.DontClosePopups))
+                clipper.Begin(FontSizeList.Length, lineHeight);
+                while (clipper.Step())
+                {
+                    for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
                     {
-                        this.selectedFont = this.selectedFont with { SizePt = FontSizeList[i].Value };
-                        this.setFocusOn = 2;
-                        changed = true;
+                        if (i < 0)
+                        {
+                            ImGui.Text(" "u8);
+                            continue;
+                        }
+
+                        var selected = Equals(FontSizeList[i].Value, this.selectedFont.SizePt);
+                        if (ImGui.Selectable(
+                                FontSizeList[i].Name,
+                                ref selected,
+                                ImGuiSelectableFlags.DontClosePopups))
+                        {
+                            this.selectedFont = this.selectedFont with { SizePt = FontSizeList[i].Value };
+                            this.setFocusOn = 2;
+                            changed = true;
+                        }
                     }
                 }
             }
-
-            clipper.Destroy();
+            finally
+            {
+                clipper.End();
+                clipper.Destroy();
+            }
         }
 
         ImGui.EndChild();

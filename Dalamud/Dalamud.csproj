@@ -60,6 +60,12 @@
         <!-- CS1702  - Runtime policy may be needed -->
     </PropertyGroup>
 
+    <ItemGroup Label="Runtime configuration">
+        <!-- Thread pool threads never retire: a retiring thread that touched a [ThreadStatic] of an unloaded plugin
+             frees a TLS handle in whichever plugin reused the index and corrupts the GC heap (dotnet/runtime#135441). -->
+        <RuntimeHostConfigurationOption Include="System.Threading.ThreadPool.ThreadTimeoutMs" Value="-1" />
+    </ItemGroup>
+
     <ItemGroup>
         <PackageReference Include="BitFaster.Caching" />
         <PackageReference Include="CheapLoc" />
@@ -99,6 +105,7 @@
         <EmbeddedResource Include="Interface\ImGuiBackend\Renderers\imgui-vertex.hlsl.bytes">
             <LogicalName>imgui-vertex.hlsl.bytes</LogicalName>
         </EmbeddedResource>
+        <EmbeddedResource Include="..\loc\dalamud_tw.json" LogicalName="Dalamud.loc.dalamud_tw.json" WithCulture="false" Visible="false" />
     </ItemGroup>
     <ItemGroup>
         <ProjectReference Include="..\Dalamud.Common\Dalamud.Common.csproj" />
@@ -118,6 +125,10 @@
     <ItemGroup>
         <None Remove="licenses.txt" />
         <Content Include="licenses.txt">
+            <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        </Content>
+        <None Remove="verified-game-versions.txt" />
+        <Content Include="verified-game-versions.txt">
             <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
         </Content>
     </ItemGroup>
@@ -219,6 +230,13 @@
             <AssemblyAttributes Include="AssemblyMetadata" Condition="'$(CommitHash)' != ''">
                 <_Parameter1>GitHash</_Parameter1>
                 <_Parameter2>$(CommitHash)</_Parameter2>
+            </AssemblyAttributes>
+            <!-- Fleet identity marker; unconditional so Debug and detached-HEAD builds carry it too. No reader exists yet
+                 (ECommons is planned). Builds older than this marker lack it, so a reader must treat "missing" as
+                 "run as usual and log one Information line", never disable or warn. -->
+            <AssemblyAttributes Include="AssemblyMetadata">
+                <_Parameter1>TcFleet</_Parameter1>
+                <_Parameter2>ffxiv-tc-port</_Parameter2>
             </AssemblyAttributes>
         </ItemGroup>
         <!-- writes the attribute to the customAssemblyInfo file -->

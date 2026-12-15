@@ -28,6 +28,8 @@ internal class DataShareWidget : IDataWindowWidget
 {
     private const ImGuiTabItemFlags NoCloseButton = (ImGuiTabItemFlags)(1 << 20);
 
+    private static readonly DataCachePluginId WidgetPluginId = new("DataShareWidget", Guid.Empty);
+
     private readonly List<(string Name, byte[]? Data)> dataView = new();
     private int nextTab = -1;
     private IReadOnlyDictionary<string, CallGateChannel>? gates;
@@ -96,7 +98,7 @@ internal class DataShareWidget : IDataWindowWidget
                 try
                 {
                     var dataShare = Service<DataShare>.Get();
-                    var data2 = dataShare.GetData<object>(name);
+                    var data2 = dataShare.GetData<object>(name, WidgetPluginId);
                     try
                     {
                         data = Encoding.UTF8.GetBytes(
@@ -107,7 +109,7 @@ internal class DataShareWidget : IDataWindowWidget
                     }
                     finally
                     {
-                        dataShare.RelinquishData(name);
+                        dataShare.RelinquishData(name, WidgetPluginId);
                     }
                 }
                 catch (Exception e)
@@ -294,7 +296,7 @@ internal class DataShareWidget : IDataWindowWidget
         {
             ImGui.TableSetupColumn("Shared Tag"u8);
             ImGui.TableSetupColumn("Show"u8);
-            ImGui.TableSetupColumn("Creator Assembly"u8);
+            ImGui.TableSetupColumn("Creator"u8);
             ImGui.TableSetupColumn("#"u8, ImGuiTableColumnFlags.WidthFixed, 30 * ImGuiHelpers.GlobalScale);
             ImGui.TableSetupColumn("Consumers"u8);
             ImGui.TableHeadersRow();
@@ -320,9 +322,12 @@ internal class DataShareWidget : IDataWindowWidget
                     this.nextTab = 2 + index;
                 }
 
-                this.DrawTextCell(share.CreatorAssembly, null, true);
-                this.DrawTextCell(share.Users.Length.ToString(), null, true);
-                this.DrawTextCell(string.Join(", ", share.Users), null, true);
+                this.DrawTextCell(share.CreatorPluginId.InternalName, () => share.CreatorPluginId.ToString(), true);
+                this.DrawTextCell(share.UserPluginIds.Length.ToString(), null, true);
+                this.DrawTextCell(
+                    string.Join(", ", share.UserPluginIds.Select(u => u.InternalName)),
+                    () => string.Join("\n", share.UserPluginIds.Select(u => u.ToString())),
+                    true);
             }
         }
         finally

@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Reactive.Concurrency;
 using System.Reactive.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 
 using Dalamud.Configuration.Internal;
@@ -15,7 +16,9 @@ using Dalamud.Game.Player;
 using Dalamud.Game.Text.SeStringHandling;
 using Dalamud.Hooking;
 using Dalamud.Networking.Http;
+using Dalamud.Plugin.Services;
 using Dalamud.Utility;
+using Dalamud.Utility.Internal;
 
 using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
 using FFXIVClientStructs.FFXIV.Client.Network;
@@ -33,24 +36,38 @@ namespace Dalamud.Game.Network.Internal;
 [ServiceManager.EarlyLoadedService]
 internal unsafe class NetworkHandlers : IInternalDisposableService
 {
+    private const string MarketFeature = "市場資料（查價、購買）的上傳與插件事件";
+
     private readonly IMarketBoardUploader uploader;
 
-    private readonly IDisposable handleMarketBoardItemRequest;
-    private readonly IDisposable handleMarketTaxRates;
-    private readonly IDisposable handleMarketBoardPurchaseHandler;
+    // Null when that upload has nothing to feed it (see FindHookTargets).
+    private readonly IDisposable? handleMarketBoardItemRequest;
+    private readonly IDisposable? handleMarketTaxRates;
+    private readonly IDisposable? handleMarketBoardPurchaseHandler;
 
     private readonly NetworkHandlersAddressResolver addressResolver;
 
-    private readonly Hook<PublicContentDirector.Delegates.HandleEnterContentInfoPacket> cfPopHook;
-    private readonly Hook<PacketDispatcher.Delegates.HandleMarketBoardPurchasePacket> mbPurchaseHook;
-    private readonly Hook<InfoProxyItemSearch.Delegates.ProcessItemHistory> mbHistoryHook;
-    private readonly Hook<CustomTalkReceiveResponse> customTalkHook; // used for marketboard taxes
-    private readonly Hook<PacketDispatcher.Delegates.HandleMarketBoardItemRequestStartPacket> mbItemRequestStartHook;
-    private readonly Hook<InfoProxyItemSearch.Delegates.AddPage> mbOfferingsHook;
-    private readonly Hook<InfoProxyItemSearch.Delegates.SendPurchaseRequestPacket> mbSendPurchaseRequestHook;
+    // Null when the address is missing or misplaced; the five market hooks are all present or all null.
+    private readonly Hook<PublicContentDirector.Delegates.HandleEnterContentInfoPacket>? cfPopHook;
+    private readonly Hook<PacketDispatcher.Delegates.HandleMarketBoardPurchasePacket>? mbPurchaseHook;
+    private readonly Hook<InfoProxyItemSearch.Delegates.ProcessItemHistory>? mbHistoryHook;
+    private readonly Hook<CustomTalkReceiveResponse>? customTalkHook; // used for marketboard taxes
+    private readonly Hook<PacketDispatcher.Delegates.HandleMarketBoardItemRequestStartPacket>? mbItemRequestStartHook;
+    private readonly Hook<InfoProxyItemSearch.Delegates.AddPage>? mbOfferingsHook;
+    private readonly Hook<InfoProxyItemSearch.Delegates.SendPurchaseRequestPacket>? mbSendPurchaseRequestHook;
 
     [ServiceManager.ServiceDependency]
     private readonly DalamudConfiguration configuration = Service<DalamudConfiguration>.Get();
+
+    private readonly MarketBoardUploadStats uploadStats = new(
+        static () => Environment.TickCount64,
+        static line => Log.Information("{MbUploadStatsLine:l}", line));
+
+    private readonly MarketBoardUploadGuard uploadGuard;
+
+    private readonly MarketBoardRequestPairer pairer = new(
+        static () => Environment.TickCount64,
+        static line => Log.Information("{MbPairGuardLine:l}", line));
 
     private bool disposing;
 
@@ -60,6 +77,20 @@ internal unsafe class NetworkHandlers : IInternalDisposableService
         TargetSigScanner sigScanner,
         HappyHttpClient happyHttpClient)
     {
+        this.uploadGuard = new(
+            static () => Environment.TickCount64,
+            static line => Log.Information("{MbUploadGuardLine:l}", line),
+            this.uploadStats);
+
+        // 統計只在每幀檢查是否到期；刻意不宣告成服務相依，避免改動服務啟動順序。
+        Service<Framework>.GetAsync().ContinueWith(
+            task =>
+            {
+                if (task.IsCompletedSuccessfully && !this.disposing)
+                    task.Result.Update += this.OnFrameworkUpdateUploadStats;
+            },
+            TaskContinuationOptions.ExecuteSynchronously);
+
         this.uploader = new UniversalisMarketBoardUploader(happyHttpClient);
 
         this.addressResolver = new NetworkHandlersAddressResolver();
@@ -135,45 +166,62 @@ internal unsafe class NetworkHandlers : IInternalDisposableService
             }
         });
 
-        this.handleMarketBoardItemRequest = this.HandleMarketBoardItemRequest();
-        this.handleMarketTaxRates = this.HandleMarketTaxRates();
-        this.handleMarketBoardPurchaseHandler = this.HandleMarketBoardPurchaseHandler();
+        var targets = HookTargets.For(nameof(NetworkHandlers), sigScanner);
+        var hooks = FindHookTargets(targets, this.addressResolver);
+        targets.ReportDisabled();
 
-        this.mbPurchaseHook =
-            Hook<PacketDispatcher.Delegates.HandleMarketBoardPurchasePacket>.FromAddress(
-                PacketDispatcher.Addresses.HandleMarketBoardPurchasePacket.Value,
-                this.MarketPurchasePacketDetour);
-        this.mbPurchaseHook.Enable();
+        // Without the market hooks nothing would ever reach these; without the tax hook, nothing reaches that one.
+        this.handleMarketBoardItemRequest = hooks.Market ? this.HandleMarketBoardItemRequest() : null;
+        this.handleMarketTaxRates = hooks.CustomTalk != 0 ? this.HandleMarketTaxRates() : null;
+        this.handleMarketBoardPurchaseHandler = hooks.Market ? this.HandleMarketBoardPurchaseHandler() : null;
 
-        this.mbHistoryHook =
-            Hook<InfoProxyItemSearch.Delegates.ProcessItemHistory>.FromAddress(
-                InfoProxyItemSearch.Addresses.ProcessItemHistory.Value,
-                this.MarketHistoryPacketDetour);
-        this.mbHistoryHook.Enable();
+        if (hooks.Market)
+        {
+            this.mbPurchaseHook =
+                Hook<PacketDispatcher.Delegates.HandleMarketBoardPurchasePacket>.FromAddress(
+                    hooks.Purchase,
+                    this.MarketPurchasePacketDetour);
+            this.mbPurchaseHook.Enable();
 
-        this.customTalkHook =
-            Hook<CustomTalkReceiveResponse>.FromAddress(
-                this.addressResolver.CustomTalkEventResponsePacketHandler,
-                this.CustomTalkReceiveResponseDetour);
-        this.customTalkHook.Enable();
+            this.mbHistoryHook =
+                Hook<InfoProxyItemSearch.Delegates.ProcessItemHistory>.FromAddress(
+                    hooks.History,
+                    this.MarketHistoryPacketDetour);
+            this.mbHistoryHook.Enable();
+        }
 
-        this.mbItemRequestStartHook = Hook<PacketDispatcher.Delegates.HandleMarketBoardItemRequestStartPacket>.FromAddress(
-            PacketDispatcher.Addresses.HandleMarketBoardItemRequestStartPacket.Value,
-            this.MarketItemRequestStartDetour);
-        this.mbItemRequestStartHook.Enable();
+        if (hooks.CustomTalk != 0)
+        {
+            this.customTalkHook =
+                Hook<CustomTalkReceiveResponse>.FromAddress(
+                    hooks.CustomTalk,
+                    this.CustomTalkReceiveResponseDetour);
+            this.customTalkHook.Enable();
+        }
 
-        this.mbOfferingsHook = Hook<InfoProxyItemSearch.Delegates.AddPage>.FromAddress(
-            (nint)InfoProxyItemSearch.StaticVirtualTablePointer->AddPage,
-            this.MarketBoardOfferingsDetour);
-        this.mbOfferingsHook.Enable();
+        if (hooks.Market)
+        {
+            this.mbItemRequestStartHook = Hook<PacketDispatcher.Delegates.HandleMarketBoardItemRequestStartPacket>.FromAddress(
+                hooks.ItemRequestStart,
+                this.MarketItemRequestStartDetour);
+            this.mbItemRequestStartHook.Enable();
 
-        this.mbSendPurchaseRequestHook = Hook<InfoProxyItemSearch.Delegates.SendPurchaseRequestPacket>.FromAddress(
-            InfoProxyItemSearch.Addresses.SendPurchaseRequestPacket.Value,
-            this.MarketBoardSendPurchaseRequestDetour);
-        this.mbSendPurchaseRequestHook.Enable();
+            this.mbOfferingsHook = Hook<InfoProxyItemSearch.Delegates.AddPage>.FromAddress(
+                hooks.Offerings,
+                this.MarketBoardOfferingsDetour);
+            this.mbOfferingsHook.Enable();
 
-        this.cfPopHook = Hook<PublicContentDirector.Delegates.HandleEnterContentInfoPacket>.FromAddress(PublicContentDirector.Addresses.HandleEnterContentInfoPacket.Value, this.CfPopDetour);
-        this.cfPopHook.Enable();
+            this.mbSendPurchaseRequestHook = Hook<InfoProxyItemSearch.Delegates.SendPurchaseRequestPacket>.FromAddress(
+                hooks.SendPurchaseRequest,
+                this.MarketBoardSendPurchaseRequestDetour);
+            this.mbSendPurchaseRequestHook.Enable();
+        }
+
+        if (hooks.CfPop != 0)
+        {
+            this.cfPopHook = Hook<PublicContentDirector.Delegates.HandleEnterContentInfoPacket>.FromAddress(hooks.CfPop, this.CfPopDetour);
+            this.cfPopHook.Enable();
+        }
     }
 
     private delegate nint MarketBoardPurchasePacketHandler(nint a1, nint packetRef);
@@ -205,6 +253,10 @@ internal unsafe class NetworkHandlers : IInternalDisposableService
     private event Action<nint>? MarketBoardOfferingsReceived;
 
     private event Action<nint>? MarketBoardPurchaseRequestSent;
+
+    private event Action<MarketBoardRequestPairer.Completed>? MarketBoardQueryCompleted;
+
+    private event Action<MarketBoardPurchaseHandler>? MarketBoardPurchaseMatched;
 
     /// <summary>
     /// Gets an observable to track marketboard purchase events.
@@ -246,6 +298,54 @@ internal unsafe class NetworkHandlers : IInternalDisposableService
     }
 
     /// <summary>
+    /// Checks the addresses of this service's hooks. The five market hooks feed one upload (start, history, listing
+    /// pages, purchase request and result) and are kept only together, so no partial set is ever uploaded.
+    /// </summary>
+    /// <param name="targets">The checks.</param>
+    /// <param name="address">The resolved signatures.</param>
+    /// <returns>The addresses, 0 where left out.</returns>
+    internal static HookAddresses FindHookTargets(HookTargets targets, NetworkHandlersAddressResolver address)
+    {
+        var itemSearch = targets.VirtualTable(InfoProxyItemSearch.StaticVirtualTablePointer);
+        var market = DecideMarket(
+            targets,
+            new(
+                targets.Function("HandleMarketBoardPurchasePacket", MarketFeature, PacketDispatcher.Addresses.HandleMarketBoardPurchasePacket.Value),
+                targets.Function("ProcessItemHistory", MarketFeature, InfoProxyItemSearch.Addresses.ProcessItemHistory.Value),
+                targets.Function("HandleMarketBoardItemRequestStartPacket", MarketFeature, PacketDispatcher.Addresses.HandleMarketBoardItemRequestStartPacket.Value),
+                targets.Slot("InfoProxyItemSearch.AddPage", MarketFeature, itemSearch, itemSearch == null ? 0 : (nint)itemSearch->AddPage),
+                targets.Function("SendPurchaseRequestPacket", MarketFeature, InfoProxyItemSearch.Addresses.SendPurchaseRequestPacket.Value),
+                0,
+                0));
+
+        return market with
+        {
+            CustomTalk = targets.Function("CustomTalkEventResponsePacketHandler", "市場稅率的上傳", address.CustomTalkEventResponsePacketHandler, HookTargets.SignatureNotFound),
+            CfPop = targets.Function("HandleEnterContentInfoPacket", "副本匹配完成事件（CfPop）", PublicContentDirector.Addresses.HandleEnterContentInfoPacket.Value),
+        };
+    }
+
+    /// <summary>
+    /// Keeps the five market hooks only together.
+    /// </summary>
+    /// <param name="targets">The checks.</param>
+    /// <param name="checkedAddresses">The market addresses after their checks, 0 where left out.</param>
+    /// <returns>The same addresses, or all five 0.</returns>
+    internal static HookAddresses DecideMarket(HookTargets targets, HookAddresses checkedAddresses)
+    {
+        var a = checkedAddresses;
+        return targets.AllOrNone(
+                   MarketFeature,
+                   ("HandleMarketBoardPurchasePacket", a.Purchase),
+                   ("ProcessItemHistory", a.History),
+                   ("HandleMarketBoardItemRequestStartPacket", a.ItemRequestStart),
+                   ("InfoProxyItemSearch.AddPage", a.Offerings),
+                   ("SendPurchaseRequestPacket", a.SendPurchaseRequest))
+                   ? a
+                   : a with { Purchase = 0, History = 0, ItemRequestStart = 0, Offerings = 0, SendPurchaseRequest = 0 };
+    }
+
+    /// <summary>
     /// Disposes of managed and unmanaged resources.
     /// </summary>
     /// <param name="shouldDispose">Whether to execute the disposal.</param>
@@ -254,28 +354,80 @@ internal unsafe class NetworkHandlers : IInternalDisposableService
         if (!shouldDispose)
             return;
 
-        this.handleMarketBoardItemRequest.Dispose();
-        this.handleMarketTaxRates.Dispose();
-        this.handleMarketBoardPurchaseHandler.Dispose();
+        this.handleMarketBoardItemRequest?.Dispose();
+        this.handleMarketTaxRates?.Dispose();
+        this.handleMarketBoardPurchaseHandler?.Dispose();
 
-        this.mbPurchaseHook.Dispose();
-        this.mbHistoryHook.Dispose();
-        this.customTalkHook.Dispose();
-        this.mbItemRequestStartHook.Dispose();
-        this.mbOfferingsHook.Dispose();
-        this.mbSendPurchaseRequestHook.Dispose();
-        this.cfPopHook.Dispose();
+        this.mbPurchaseHook?.Dispose();
+        this.mbHistoryHook?.Dispose();
+        this.customTalkHook?.Dispose();
+        this.mbItemRequestStartHook?.Dispose();
+        this.mbOfferingsHook?.Dispose();
+        this.mbSendPurchaseRequestHook?.Dispose();
+        this.cfPopHook?.Dispose();
+
+        if (Service<Framework>.GetNullable(Service<Framework>.ExceptionPropagationMode.None) is { } framework)
+            framework.Update -= this.OnFrameworkUpdateUploadStats;
+        this.uploadStats.Flush();
+
+        if (this.uploadGuard.BuildSummary() is { } summary)
+            Log.Information("{MbUploadGuardLine:l}", summary);
+        if (this.pairer.BuildSummary() is { } pairSummary)
+            Log.Information("{MbPairGuardLine:l}", pairSummary);
     }
 
-    private static (ulong UploaderId, uint WorldId) GetUploaderInfo()
+    // 讀的欄位跟 PlayerState.CurrentWorld／HomeWorld 同一批；不保存指標。
+    private static MarketBoardUploadGuard.Worlds ReadUploadWorlds()
     {
-        var playerState = Service<PlayerState>.Get();
-        return (playerState.ContentId, playerState.CurrentWorld.RowId);
+        var localPlayer = FFXIVClientStructs.FFXIV.Client.Game.Control.Control.GetLocalPlayer();
+        var agentLobby = FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentLobby.Instance();
+        var hasPlayer = localPlayer != null;
+        var hasLobby = agentLobby != null;
+        return new MarketBoardUploadGuard.Worlds(
+            hasPlayer,
+            hasPlayer ? localPlayer->CurrentWorld : 0u,
+            hasPlayer ? localPlayer->HomeWorld : 0u,
+            hasLobby && agentLobby->IsLoggedIn,
+            hasLobby ? agentLobby->LobbyData.CurrentWorldId : 0u,
+            hasLobby ? agentLobby->LobbyData.HomeWorldId : 0u);
+    }
+
+    // 契約：在 Rx 的選擇器裡被呼叫，絕不擲例外（擲了那條管線整個結束、之後都不上傳）。
+    // 刻意不走 PlayerState.CurrentWorld：它沒有本機角色時會退回大廳欄位，那裡可能殘留舊世界。
+    private UploaderInfo ResolveUploader(MarketBoardUploadGuard.Kind kind, uint itemId)
+    {
+        try
+        {
+            if (!this.configuration.IsMbCollect)
+            {
+                this.uploadGuard.NoteDisabled();
+                return default;
+            }
+
+            var uploaderId = Service<PlayerState>.Get().ContentId;
+            return this.uploadGuard.TryResolve(kind, itemId, ReadUploadWorlds(), out var worldId)
+                       ? new UploaderInfo(true, uploaderId, worldId)
+                       : default;
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                this.uploadGuard.NoteSkip(
+                    kind, itemId, MarketBoardUploadGuard.SkipReason.ResolveFailed, default, ex.GetType().Name);
+            }
+            catch
+            {
+                // 診斷本身失敗也不能讓例外離開選擇器。
+            }
+
+            return default;
+        }
     }
 
     private unsafe nint CfPopDetour(PublicContentDirector.EnterContentInfoPacket* packetData)
     {
-        var result = this.cfPopHook.OriginalDisposeSafe(packetData);
+        var result = this.cfPopHook!.OriginalDisposeSafe(packetData);
 
         try
         {
@@ -327,137 +479,36 @@ internal unsafe class NetworkHandlers : IInternalDisposableService
         return result;
     }
 
-    private IObservable<List<MarketBoardCurrentOfferings.MarketBoardItemListing>> OnMarketBoardListingsBatch(
-        IObservable<MarketBoardItemRequest> start)
-    {
-        var offeringsObservable = this.MbOfferingsObservable.Publish().RefCount();
-
-        void LogEndObserved(MarketBoardCurrentOfferings offerings)
-        {
-            Log.Verbose(
-                "Observed end of request {RequestId}",
-                offerings.RequestId);
-        }
-
-        void LogOfferingsObserved(MarketBoardCurrentOfferings offerings)
-        {
-            Log.Verbose(
-                "Observed element of request {RequestId} with {NumListings} listings",
-                offerings.RequestId,
-                offerings.InternalItemListings.Count);
-        }
-
-        IObservable<MarketBoardCurrentOfferings> UntilBatchEnd(MarketBoardItemRequest request)
-        {
-            var totalPackets = Convert.ToInt32(Math.Ceiling((double)request.AmountToArrive / 10));
-            if (totalPackets == 0)
-            {
-                return Observable.Empty<MarketBoardCurrentOfferings>();
-            }
-
-            return offeringsObservable
-                   .Where(offerings => offerings.InternalItemListings.All(l => l.CatalogId != 0))
-                   .Skip(totalPackets - 1)
-                   .Do(LogEndObserved);
-        }
-
-        // When a start packet is observed, begin observing a window of listings packets
-        // according to the count described by the start packet. Aggregate the listings
-        // packets, and then flatten them to the listings themselves.
-        return offeringsObservable
-               .Do(LogOfferingsObserved)
-               .Window(start, UntilBatchEnd)
-               .SelectMany(
-                   o => o.Aggregate(
-                       new List<MarketBoardCurrentOfferings.MarketBoardItemListing>(),
-                       (agg, next) =>
-                       {
-                           agg.AddRange(next.InternalItemListings);
-                           return agg;
-                       }));
-    }
-
-    private IObservable<(uint CatalogId, List<MarketBoardHistory.MarketBoardHistoryListing> Sales)> OnMarketBoardSalesBatch(
-        IObservable<MarketBoardItemRequest> start)
-    {
-        var historyObservable = this.MbHistoryObservable.Publish().RefCount();
-
-        void LogHistoryObserved(MarketBoardHistory history)
-        {
-            Log.Verbose(
-                "Observed history for item {CatalogId} with {NumSales} sales",
-                history.CatalogId,
-                history.InternalHistoryListings.Count);
-        }
-
-        IObservable<MarketBoardHistory> UntilBatchEnd(MarketBoardItemRequest request)
-        {
-            return historyObservable
-                   .Where(history => history.CatalogId != 0)
-                   .Take(1);
-        }
-
-        // When a start packet is observed, begin observing a window of history packets.
-        // We should only get one packet, which the window closing function ensures.
-        // This packet is flattened to its sale entries and emitted.
-        uint catalogId = 0;
-        return historyObservable
-               .Do(LogHistoryObserved)
-               .Window(start, UntilBatchEnd)
-               .SelectMany(
-                   o => o.Aggregate(
-                       new List<MarketBoardHistory.MarketBoardHistoryListing>(),
-                       (agg, next) =>
-                       {
-                           catalogId = next.CatalogId;
-
-                           agg.AddRange(next.InternalHistoryListings);
-                           return agg;
-                       }))
-               .Select(o => (catalogId, o));
-    }
-
+    // 契約：MarketBoardQueryCompleted 只在遊戲執行緒的封包 detour 裡觸發，ResolveUploader 因此在遊戲執行緒讀世界。
     private IDisposable HandleMarketBoardItemRequest()
     {
-        void LogStartObserved(MarketBoardItemRequest request)
-        {
-            Log.Verbose("Observed start of request for item with {NumListings} expected listings", request.AmountToArrive);
-        }
-
-        var startObservable = this.MbItemRequestObservable
-                                  .Where(request => request.Ok)
-                                  .Do(LogStartObserved)
-                                  .Publish()
-                                  .RefCount();
-        return Observable.When(
-                             startObservable
-                                 .And(this.OnMarketBoardSalesBatch(startObservable))
-                                 .And(this.OnMarketBoardListingsBatch(startObservable))
-                                 .Then((request, sales, listings) => (request, sales, listings, GetUploaderInfo())))
+        return Observable.Create<MarketBoardRequestPairer.Completed>(observer =>
+                         {
+                             this.MarketBoardQueryCompleted += observer.OnNext;
+                             return () => { this.MarketBoardQueryCompleted -= observer.OnNext; };
+                         })
+                         .Select(query => (query, Uploader: this.ResolveUploader(MarketBoardUploadGuard.Kind.Listings, query.CatalogId)))
+                         .Where(data => data.Uploader.Upload)
                          .Where(this.ShouldUpload)
                          .SubscribeOn(ThreadPoolScheduler.Instance)
                          .Subscribe(
                              data =>
                              {
-                                 var (request, sales, listings, uploaderInfo) = data;
-                                 this.UploadMarketBoardData(request, sales, listings, uploaderInfo.UploaderId, uploaderInfo.WorldId);
+                                 var (query, uploaderInfo) = data;
+                                 this.UploadMarketBoardData(query, uploaderInfo.UploaderId, uploaderInfo.WorldId);
                              },
                              ex => Log.Error(ex, "Failed to handle Market Board item request event"));
     }
 
-    private void UploadMarketBoardData(
-        MarketBoardItemRequest request,
-        (uint CatalogId, ICollection<MarketBoardHistory.MarketBoardHistoryListing> Sales) sales,
-        ICollection<MarketBoardCurrentOfferings.MarketBoardItemListing> listings,
-        ulong uploaderId,
-        uint worldId)
+    private void UploadMarketBoardData(MarketBoardRequestPairer.Completed query, ulong uploaderId, uint worldId)
     {
-        var catalogId = sales.CatalogId;
+        var (request, catalogId, sales, listings) = query;
         if (listings.Count != request.AmountToArrive)
         {
             Log.Error(
                 "Wrong number of Market Board listings received for request: {ListingsCount} != {RequestAmountToArrive} item#{RequestCatalogId}",
                 listings.Count, request.AmountToArrive, catalogId);
+            this.uploadStats.NoteCountMismatch();
             return;
         }
 
@@ -465,22 +516,24 @@ internal unsafe class NetworkHandlers : IInternalDisposableService
             "Market Board request resolved, starting upload: item#{CatalogId} listings#{ListingsObserved} sales#{SalesObserved}",
             catalogId,
             listings.Count,
-            sales.Sales.Count);
+            sales.Count);
 
         request.CatalogId = catalogId;
         request.Listings.AddRange(listings);
-        request.History.AddRange(sales.Sales);
+        request.History.AddRange(sales);
 
-        Task.Run(() => this.uploader.Upload(request, uploaderId, worldId))
-            .ContinueWith(
-                task => Log.Error(task.Exception, "Market Board offerings data upload failed"),
-                TaskContinuationOptions.OnlyOnFaulted);
+        var upload = Task.Run(() => this.uploader.Upload(request, uploaderId, worldId));
+        upload.ContinueWith(
+            task => Log.Error(task.Exception, "Market Board offerings data upload failed"),
+            TaskContinuationOptions.OnlyOnFaulted);
+        this.CountWhenDone(upload, MarketBoardUploadGuard.Kind.Listings, catalogId, worldId);
     }
 
     private IDisposable HandleMarketTaxRates()
     {
         return this.MbTaxesObservable
-                   .Select((taxes) => (taxes, GetUploaderInfo()))
+                   .Select((taxes) => (taxes, Uploader: this.ResolveUploader(MarketBoardUploadGuard.Kind.Tax, 0)))
+                   .Where(data => data.Uploader.Upload)
                    .Where(this.ShouldUpload)
                    .SubscribeOn(ThreadPoolScheduler.Instance)
                    .Subscribe(
@@ -498,43 +551,42 @@ internal unsafe class NetworkHandlers : IInternalDisposableService
                                taxes.CrystariumTax,
                                taxes.SharlayanTax);
 
-                           Task.Run(() => this.uploader.UploadTax(taxes, uploaderInfo.UploaderId, uploaderInfo.WorldId))
-                               .ContinueWith(
-                                   task => Log.Error(task.Exception, "Market Board tax data upload failed"),
-                                   TaskContinuationOptions.OnlyOnFaulted);
+                           var upload = Task.Run(() => this.uploader.UploadTax(taxes, uploaderInfo.UploaderId, uploaderInfo.WorldId));
+                           upload.ContinueWith(
+                               task => Log.Error(task.Exception, "Market Board tax data upload failed"),
+                               TaskContinuationOptions.OnlyOnFaulted);
+                           this.CountWhenDone(upload, MarketBoardUploadGuard.Kind.Tax, 0, uploaderInfo.WorldId);
                        },
                        ex => Log.Error(ex, "Failed to handle Market Board tax data event"));
     }
 
+    // 契約：MarketBoardPurchaseMatched 只在遊戲執行緒的封包 detour 裡觸發。
     private IDisposable HandleMarketBoardPurchaseHandler()
     {
-        return this.MbPurchaseSentObservable
-                   .Zip(this.MbPurchaseObservable, (handler, purchase) => (handler, purchase, GetUploaderInfo()))
+        return Observable.Create<MarketBoardPurchaseHandler>(observer =>
+                   {
+                       this.MarketBoardPurchaseMatched += observer.OnNext;
+                       return () => { this.MarketBoardPurchaseMatched -= observer.OnNext; };
+                   })
+                   .Select(handler => (handler, Uploader: this.ResolveUploader(MarketBoardUploadGuard.Kind.Purchase, handler.CatalogId)))
+                   .Where(data => data.Uploader.Upload)
                    .Where(this.ShouldUpload)
                    .SubscribeOn(ThreadPoolScheduler.Instance)
                    .Subscribe(
                        data =>
                        {
-                           var (handler, purchase, uploaderInfo) = data;
-
-                           var sameQty = purchase.ItemQuantity == handler.ItemQuantity;
-                           var itemMatch = purchase.CatalogId == handler.CatalogId;
-                           var itemMatchHq = purchase.CatalogId == handler.CatalogId + 1_000_000;
-
-                           // Transaction succeeded
-                           if (sameQty && (itemMatch || itemMatchHq))
-                           {
-                               Log.Verbose(
-                                   "Bought {PurchaseItemQuantity}x {HandlerCatalogId} for {HandlerPricePerUnit} gils, listing id is {HandlerListingId}",
-                                   purchase.ItemQuantity,
-                                   handler.CatalogId,
-                                   handler.PricePerUnit * purchase.ItemQuantity,
-                                   handler.ListingId);
-                               Task.Run(() => this.uploader.UploadPurchase(handler, uploaderInfo.UploaderId, uploaderInfo.WorldId))
-                                   .ContinueWith(
-                                       task => Log.Error(task.Exception, "Market Board purchase data upload failed"),
-                                       TaskContinuationOptions.OnlyOnFaulted);
-                           }
+                           var (handler, uploaderInfo) = data;
+                           Log.Verbose(
+                               "Bought {PurchaseItemQuantity}x {HandlerCatalogId} for {HandlerPricePerUnit} gils, listing id is {HandlerListingId}",
+                               handler.ItemQuantity,
+                               handler.CatalogId,
+                               handler.PricePerUnit * handler.ItemQuantity,
+                               handler.ListingId);
+                           var upload = Task.Run(() => this.uploader.UploadPurchase(handler, uploaderInfo.UploaderId, uploaderInfo.WorldId));
+                           upload.ContinueWith(
+                               task => Log.Error(task.Exception, "Market Board purchase data upload failed"),
+                               TaskContinuationOptions.OnlyOnFaulted);
+                           this.CountWhenDone(upload, MarketBoardUploadGuard.Kind.Purchase, handler.CatalogId, uploaderInfo.WorldId);
                        },
                        ex => Log.Error(ex, "Failed to handle Market Board purchase event"));
     }
@@ -544,18 +596,42 @@ internal unsafe class NetworkHandlers : IInternalDisposableService
         return this.configuration.IsMbCollect;
     }
 
+    // 擲例外或被取消的上傳也算一筆失敗；例外本身由既有的 OnlyOnFaulted 接續記錄。
+    private void CountWhenDone(Task<bool> upload, MarketBoardUploadGuard.Kind kind, uint itemId, uint worldId)
+    {
+        upload.ContinueWith(
+            task => this.uploadStats.NoteUpload(kind, itemId, worldId, task.IsCompletedSuccessfully && task.Result),
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    private void OnFrameworkUpdateUploadStats(IFramework framework)
+    {
+        try
+        {
+            this.uploadStats.Tick();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Could not write the market board upload summary");
+        }
+    }
+
     private void MarketPurchasePacketDetour(uint targetId, nint packetData)
     {
         try
         {
             this.MarketBoardPurchaseReceived?.InvokeSafely(packetData);
+            if (this.pairer.OnPurchaseResult(MarketBoardPurchase.Read(packetData)) is { } bought)
+                this.MarketBoardPurchaseMatched?.InvokeSafely(bought);
         }
         catch (Exception ex)
         {
             Log.Error(ex, "MarketPurchasePacketHandler threw an exception");
         }
 
-        this.mbPurchaseHook.OriginalDisposeSafe(targetId, packetData);
+        this.mbPurchaseHook!.OriginalDisposeSafe(targetId, packetData);
     }
 
     private void MarketHistoryPacketDetour(InfoProxyItemSearch* a1, nint packetData)
@@ -563,13 +639,18 @@ internal unsafe class NetworkHandlers : IInternalDisposableService
         try
         {
             this.MarketBoardHistoryReceived?.InvokeSafely(packetData);
+
+            // a1 是遊戲這一次呼叫傳進來的 this（呼叫端已判非 null），只讀不存。
+            var searched = a1 != null ? a1->SearchItemId : 0u;
+            if (this.pairer.OnHistory(MarketBoardHistory.Read(packetData), searched) is { } done)
+                this.MarketBoardQueryCompleted?.InvokeSafely(done);
         }
         catch (Exception ex)
         {
             Log.Error(ex, "MarketHistoryPacketDetour threw an exception");
         }
 
-        this.mbHistoryHook.OriginalDisposeSafe(a1, packetData);
+        this.mbHistoryHook!.OriginalDisposeSafe(a1, packetData);
     }
 
     private void CustomTalkReceiveResponseDetour(nuint a1, ushort eventId, byte responseId, uint* args, byte argCount)
@@ -585,7 +666,7 @@ internal unsafe class NetworkHandlers : IInternalDisposableService
             Log.Error(ex, "CustomTalkReceiveResponseDetour threw an exception");
         }
 
-        this.customTalkHook.OriginalDisposeSafe(a1, eventId, responseId, args, argCount);
+        this.customTalkHook!.OriginalDisposeSafe(a1, eventId, responseId, args, argCount);
     }
 
     private void MarketItemRequestStartDetour(uint targetId, nint packetRef)
@@ -593,13 +674,14 @@ internal unsafe class NetworkHandlers : IInternalDisposableService
         try
         {
             this.MarketBoardItemRequestStartReceived?.InvokeSafely(packetRef);
+            this.pairer.OnStart(MarketBoardItemRequest.Read(packetRef));
         }
         catch (Exception ex)
         {
             Log.Error(ex, "MarketItemRequestStartDetour threw an exception");
         }
 
-        this.mbItemRequestStartHook.OriginalDisposeSafe(targetId, packetRef);
+        this.mbItemRequestStartHook!.OriginalDisposeSafe(targetId, packetRef);
     }
 
     private void MarketBoardOfferingsDetour(InfoProxyItemSearch* a1, nint packetRef)
@@ -607,13 +689,19 @@ internal unsafe class NetworkHandlers : IInternalDisposableService
         try
         {
             this.MarketBoardOfferingsReceived?.InvokeSafely(packetRef);
+
+            // 與遊戲自己的判斷相同：分頁的請求序號不等於目前序號就是舊查詢的分頁，遊戲會丟掉它。
+            var page = MarketBoardCurrentOfferings.Read(packetRef);
+            var current = a1 != null && a1->InfoProxyPageInterface.CurrentRequestId == (byte)page.RequestId;
+            if (this.pairer.OnPage(page, current) is { } done)
+                this.MarketBoardQueryCompleted?.InvokeSafely(done);
         }
         catch (Exception ex)
         {
             Log.Error(ex, "MarketBoardOfferingsDetour threw an exception");
         }
 
-        this.mbOfferingsHook.OriginalDisposeSafe(a1, packetRef);
+        this.mbOfferingsHook!.OriginalDisposeSafe(a1, packetRef);
     }
 
     private bool MarketBoardSendPurchaseRequestDetour(InfoProxyItemSearch* infoProxyItemSearch)
@@ -621,12 +709,37 @@ internal unsafe class NetworkHandlers : IInternalDisposableService
         try
         {
             this.MarketBoardPurchaseRequestSent?.InvokeSafely((nint)infoProxyItemSearch + 0x5680);
+            if (infoProxyItemSearch != null)
+                this.pairer.OnPurchaseSent(MarketBoardPurchaseHandler.Read((nint)infoProxyItemSearch + 0x5680));
         }
         catch (Exception ex)
         {
             Log.Error(ex, "MarketBoardSendPurchaseRequestDetour threw an exception");
         }
 
-        return this.mbSendPurchaseRequestHook.OriginalDisposeSafe(infoProxyItemSearch);
+        return this.mbSendPurchaseRequestHook!.OriginalDisposeSafe(infoProxyItemSearch);
     }
+
+    /// <summary>The addresses of this service's hooks, 0 where left out.</summary>
+    /// <param name="Purchase">PacketDispatcher.HandleMarketBoardPurchasePacket.</param>
+    /// <param name="History">InfoProxyItemSearch.ProcessItemHistory.</param>
+    /// <param name="ItemRequestStart">PacketDispatcher.HandleMarketBoardItemRequestStartPacket.</param>
+    /// <param name="Offerings">InfoProxyItemSearch.AddPage.</param>
+    /// <param name="SendPurchaseRequest">InfoProxyItemSearch.SendPurchaseRequestPacket.</param>
+    /// <param name="CustomTalk">The custom talk response handler (tax rates).</param>
+    /// <param name="CfPop">PublicContentDirector.HandleEnterContentInfoPacket.</param>
+    internal readonly record struct HookAddresses(
+        nint Purchase,
+        nint History,
+        nint ItemRequestStart,
+        nint Offerings,
+        nint SendPurchaseRequest,
+        nint CustomTalk,
+        nint CfPop)
+    {
+        /// <summary>Gets a value indicating whether the market hooks are all present.</summary>
+        public bool Market => this.Purchase != 0 && this.History != 0 && this.ItemRequestStart != 0 && this.Offerings != 0 && this.SendPurchaseRequest != 0;
+    }
+
+    private readonly record struct UploaderInfo(bool Upload, ulong UploaderId, uint WorldId);
 }

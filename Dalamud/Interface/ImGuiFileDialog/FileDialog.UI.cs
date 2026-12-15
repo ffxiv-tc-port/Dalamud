@@ -382,66 +382,70 @@ public partial class FileDialog
             if (this.filteredFiles.Count > 0)
             {
                 var clipper = ImGui.ImGuiListClipper();
-
-                lock (this.filesLock)
+                try
                 {
-                    clipper.Begin(this.filteredFiles.Count);
-                    while (clipper.Step())
+                    lock (this.filesLock)
                     {
-                        for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
+                        clipper.Begin(this.filteredFiles.Count);
+                        while (clipper.Step())
                         {
-                            if (i < 0) continue;
-
-                            var file = this.filteredFiles[i];
-                            var selected = this.selectedFileNames.Contains(file.FileName);
-                            var needToBreak = false;
-
-                            var dir = file.Type == FileStructType.Directory;
-                            var item = !dir ? GetIcon(file.Ext) : new IconColorItem
+                            for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
                             {
-                                Color = dirTextColor,
-                                Icon = FontAwesomeIcon.Folder,
-                            };
+                                if (i < 0) continue;
 
-                            ImGui.PushStyleColor(ImGuiCol.Text, selected ? selectedTextColor : item.Color);
+                                var file = this.filteredFiles[i];
+                                var selected = this.selectedFileNames.Contains(file.FileName);
+                                var needToBreak = false;
 
-                            ImGui.TableNextRow();
-
-                            if (ImGui.TableNextColumn())
-                            {
-                                needToBreak = this.SelectableItem(file, selected, item.Icon);
-                            }
-
-                            if (ImGui.TableNextColumn())
-                            {
-                                ImGui.Text(file.Ext);
-                            }
-
-                            if (ImGui.TableNextColumn())
-                            {
-                                if (file.Type == FileStructType.File)
+                                var dir = file.Type == FileStructType.Directory;
+                                var item = !dir ? GetIcon(file.Ext) : new IconColorItem
                                 {
-                                    ImGui.Text(file.FormattedFileSize + " ");
-                                }
-                                else
+                                    Color = dirTextColor,
+                                    Icon = FontAwesomeIcon.Folder,
+                                };
+
+                                ImGui.PushStyleColor(ImGuiCol.Text, selected ? selectedTextColor : item.Color);
+
+                                ImGui.TableNextRow();
+
+                                if (ImGui.TableNextColumn())
                                 {
-                                    ImGui.Text(" "u8);
+                                    needToBreak = this.SelectableItem(file, selected, item.Icon);
                                 }
+
+                                if (ImGui.TableNextColumn())
+                                {
+                                    ImGui.Text(file.Ext);
+                                }
+
+                                if (ImGui.TableNextColumn())
+                                {
+                                    if (file.Type == FileStructType.File)
+                                    {
+                                        ImGui.Text(file.FormattedFileSize + " ");
+                                    }
+                                    else
+                                    {
+                                        ImGui.Text(" "u8);
+                                    }
+                                }
+
+                                if (ImGui.TableNextColumn())
+                                {
+                                    var sz = ImGui.CalcTextSize(file.FileModifiedDate);
+                                    ImGui.SetNextItemWidth(sz.X + Scaled(5));
+                                    ImGui.Text(file.FileModifiedDate + " ");
+                                }
+
+                                ImGui.PopStyleColor();
+
+                                if (needToBreak) break;
                             }
-
-                            if (ImGui.TableNextColumn())
-                            {
-                                var sz = ImGui.CalcTextSize(file.FileModifiedDate);
-                                ImGui.SetNextItemWidth(sz.X + Scaled(5));
-                                ImGui.Text(file.FileModifiedDate + " ");
-                            }
-
-                            ImGui.PopStyleColor();
-
-                            if (needToBreak) break;
                         }
                     }
-
+                }
+                finally
+                {
                     clipper.End();
                     clipper.Destroy();
                 }

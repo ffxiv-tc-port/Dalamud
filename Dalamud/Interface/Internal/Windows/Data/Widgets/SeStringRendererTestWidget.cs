@@ -13,7 +13,6 @@ using Dalamud.Interface.Utility;
 using Dalamud.Interface.Utility.Internal;
 using Dalamud.Storage.Assets;
 using Dalamud.Utility;
-using FFXIVClientStructs.FFXIV.Component.GUI;
 using Lumina.Excel.Sheets;
 using Lumina.Text;
 using Lumina.Text.Parse;
@@ -116,7 +115,7 @@ internal unsafe class SeStringRendererTestWidget : IDataWindowWidget
             this.style.Shadow = t;
 
         ImGui.SameLine();
-        var t4 = this.style.ThemeIndex ?? AtkStage.Instance()->AtkUIColorHolder->ActiveColorThemeType;
+        var t4 = this.style.ThemeIndex ?? SeStringDrawState.GetGameThemeIndex();
         ImGui.PushItemWidth(ImGui.CalcTextSize("WWWWWWWWWWWWWW"u8).X);
         if (ImGui.Combo("##theme", ref t4, ThemeNames))
             this.style.ThemeIndex = t4;
@@ -212,33 +211,40 @@ internal unsafe class SeStringRendererTestWidget : IDataWindowWidget
                             throw new InvalidOperationException("Addon sheet not loaded.");
 
                 var clipper = ImGui.ImGuiListClipper();
-                clipper.Begin(addon.Count);
-                while (clipper.Step())
+                try
                 {
-                    for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
+                    clipper.Begin(addon.Count);
+                    while (clipper.Step())
                     {
-                        var row = addon.GetRowAt(i);
+                        for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
+                        {
+                            var row = addon.GetRowAt(i);
 
-                        ImGui.TableNextRow();
-                        ImGui.PushID(i);
+                            ImGui.TableNextRow();
+                            ImGui.PushID(i);
 
-                        ImGui.TableNextColumn();
-                        ImGui.AlignTextToFramePadding();
-                        ImGui.Text($"{row.RowId}");
+                            ImGui.TableNextColumn();
+                            ImGui.AlignTextToFramePadding();
+                            ImGui.Text($"{row.RowId}");
 
-                        ImGui.TableNextColumn();
-                        ImGui.AlignTextToFramePadding();
-                        ImGuiHelpers.SeStringWrapped(row.Text, this.style);
+                            ImGui.TableNextColumn();
+                            ImGui.AlignTextToFramePadding();
+                            ImGuiHelpers.SeStringWrapped(row.Text, this.style);
 
-                        ImGui.TableNextColumn();
-                        if (ImGui.Button("Print to Chat"u8))
-                            Service<ChatGui>.Get().Print(row.Text.ToDalamudString());
+                            ImGui.TableNextColumn();
+                            if (ImGui.Button("Print to Chat"u8))
+                                Service<ChatGui>.Get().Print(row.Text.ToDalamudString());
 
-                        ImGui.PopID();
+                            ImGui.PopID();
+                        }
                     }
                 }
+                finally
+                {
+                    clipper.End();
+                    clipper.Destroy();
+                }
 
-                clipper.Destroy();
                 ImGui.EndTable();
             }
         }
@@ -278,7 +284,7 @@ internal unsafe class SeStringRendererTestWidget : IDataWindowWidget
                             Font = ImGui.GetFont(),
                             FontSize = ImGui.GetFontSize(),
                             WrapWidth = ImGui.GetContentRegionAvail().X,
-                            ThemeIndex = AtkStage.Instance()->AtkUIColorHolder->ActiveColorThemeType,
+                            ThemeIndex = SeStringDrawState.GetGameThemeIndex(),
                         })));
         }
 

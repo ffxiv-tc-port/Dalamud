@@ -34,6 +34,7 @@ using Dalamud.IoC.Internal;
 using Dalamud.Logging.Internal;
 using Dalamud.Plugin.Services;
 using Dalamud.Utility;
+using Dalamud.Utility.Internal;
 using Dalamud.Utility.Timing;
 using JetBrains.Annotations;
 using TerraFX.Interop.DirectX;
@@ -298,6 +299,7 @@ internal partial class InterfaceManager : IInternalDisposableService
     void IInternalDisposableService.DisposeService()
     {
         this.assertHandler.Dispose();
+        ImGuiCallbackExceptionLog.Uninstall();
 
         // Unload hooks from the framework thread if possible.
         // We're currently off the framework thread, as this function can only be called from
@@ -324,6 +326,9 @@ internal partial class InterfaceManager : IInternalDisposableService
 
         this.IconFontHandle?.Dispose();
         this.IconFontHandle = null;
+
+        this.IconFontFixedWidthHandle?.Dispose();
+        this.IconFontFixedWidthHandle = null;
 
         Interlocked.Exchange(ref this.dalamudAtlas, null)?.Dispose();
         Interlocked.Exchange(ref this.backend, null)?.Dispose();
@@ -367,6 +372,17 @@ internal partial class InterfaceManager : IInternalDisposableService
     public void EnqueueDeferredDispose(IDisposable locked)
     {
         this.deferredDisposeDisposables.Add(locked);
+    }
+
+    /// <summary>
+    /// Enqueue a reference to be released at the end of the frame.
+    /// </summary>
+    /// <param name="reference">
+    /// The reference; disposing an <see cref="IRefCountable"/> is <see cref="IRefCountable.Release"/>.
+    /// </param>
+    public void EnqueueDeferredRelease(IRefCountable reference)
+    {
+        this.deferredDisposeDisposables.Add(reference);
     }
 
     /// <summary>Queues an action to be run before <see cref="ImGui.Render"/> call.</summary>
@@ -588,6 +604,19 @@ internal partial class InterfaceManager : IInternalDisposableService
     /// <param name="activeBackend">The scene to draw to.</param>
     private void RenderDalamudDraw(IImGuiBackend activeBackend)
     {
+        var span = FrameGapAttribution.Shared.Enter();
+        try
+        {
+            this.RenderDalamudDrawFrame(activeBackend);
+        }
+        finally
+        {
+            FrameGapAttribution.Shared.ExitUiFrame(span);
+        }
+    }
+
+    private void RenderDalamudDrawFrame(IImGuiBackend activeBackend)
+    {
         this.CumulativePresentCalls++;
         this.IsMainThreadInPresent = true;
 
@@ -622,6 +651,7 @@ internal partial class InterfaceManager : IInternalDisposableService
             {
                 newBackend = new Dx11Win32Backend(swapChain);
                 this.assertHandler.Setup();
+                ImGuiCallbackExceptionLog.Install();
             }
             catch (DllNotFoundException ex)
             {
@@ -744,6 +774,8 @@ internal partial class InterfaceManager : IInternalDisposableService
 
     private void PostImGuiRender()
     {
+        ImGuiCallbackExceptionLog.FlushIfDue();
+
         while (this.runAfterImGuiRender.TryDequeue(out var action))
             action.InvokeSafely();
 

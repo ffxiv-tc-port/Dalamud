@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -76,25 +75,29 @@ internal static unsafe class ReShadeUnwrapper
 
     private static bool BelongsInReShadeDll(nint ptr)
     {
-        foreach (ProcessModule processModule in Process.GetCurrentProcess().Modules)
-        {
-            if (ptr < processModule.BaseAddress ||
-                ptr >= processModule.BaseAddress + processModule.ModuleMemorySize ||
-                !HasProcExported(processModule, "ReShadeRegisterAddon"u8) ||
-                !HasProcExported(processModule, "ReShadeUnregisterAddon"u8) ||
-                !HasProcExported(processModule, "ReShadeRegisterEvent"u8) ||
-                !HasProcExported(processModule, "ReShadeUnregisterEvent"u8))
-                continue;
+        // Ask for the owner of the address instead of enumerating every module, which takes 100 ms or more in the game.
+        // This takes a reference: without it the module may unload while it is being read, and that cannot be caught.
+        // A module list, cached or fresh, has that same problem.
+        HMODULE module;
+        if (!GetModuleHandleExW(GET.GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (ushort*)ptr, &module))
+            return false;
 
-            return true;
+        try
+        {
+            return HasProcExported(module, "ReShadeRegisterAddon"u8) &&
+                   HasProcExported(module, "ReShadeUnregisterAddon"u8) &&
+                   HasProcExported(module, "ReShadeRegisterEvent"u8) &&
+                   HasProcExported(module, "ReShadeUnregisterEvent"u8);
+        }
+        finally
+        {
+            FreeLibrary(module);
         }
 
-        return false;
-
-        static bool HasProcExported(ProcessModule m, ReadOnlySpan<byte> name)
+        static bool HasProcExported(HMODULE m, ReadOnlySpan<byte> name)
         {
             fixed (byte* p = name)
-                return GetProcAddress((HMODULE)m.BaseAddress, (sbyte*)p) != 0;
+                return GetProcAddress(m, (sbyte*)p) != 0;
         }
     }
 

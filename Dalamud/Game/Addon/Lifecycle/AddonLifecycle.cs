@@ -8,7 +8,10 @@ using Dalamud.Hooking.Internal;
 using Dalamud.IoC;
 using Dalamud.IoC.Internal;
 using Dalamud.Logging.Internal;
+using Dalamud.Plugin.Internal.Types;
 using Dalamud.Plugin.Services;
+using Dalamud.Utility;
+using Dalamud.Utility.Internal;
 
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Component.GUI;
@@ -21,6 +24,8 @@ namespace Dalamud.Game.Addon.Lifecycle;
 [ServiceManager.EarlyLoadedService]
 internal unsafe class AddonLifecycle : IInternalDisposableService
 {
+    private const string CallsitesDisabledChatLine = "Dalamud：遊戲改版後，介面視窗的{0}事件與 Dalamud 內建的遊戲結構對不上，插件生命週期事件的這部分先停用（遊戲本身照常，用到它的插件功能可能沒反應），等 Dalamud 更新。詳情請輸入 /xllog 查看。";
+
     private static readonly ModuleLog Log = new("AddonLifecycle");
 
     [ServiceManager.ServiceDependency]
@@ -30,38 +35,84 @@ internal unsafe class AddonLifecycle : IInternalDisposableService
     private readonly AddonLifecyclePooledArgs argsPool = Service<AddonLifecyclePooledArgs>.Get();
 
     private readonly nint disallowedReceiveEventAddress;
-    
+
+    // False when ClientStructs has no AtkUnitBase vtable: the core ReceiveEvent could then not be told apart, so none is hooked.
+    private readonly bool receiveEventHooksAllowed;
+
     private readonly AddonLifecycleAddressResolver address;
-    private readonly AddonSetupHook<AtkUnitBase.Delegates.OnSetup> onAddonSetupHook;
-    private readonly Hook<AddonFinalizeDelegate> onAddonFinalizeHook;
-    private readonly CallHook<AtkUnitBase.Delegates.Draw> onAddonDrawHook;
-    private readonly CallHook<AtkUnitBase.Delegates.Update> onAddonUpdateHook;
-    private readonly Hook<AtkUnitManager.Delegates.RefreshAddon> onAddonRefreshHook;
-    private readonly CallHook<AtkUnitBase.Delegates.OnRequestedUpdate> onAddonRequestedUpdateHook;
+
+    // A hook is null when its signature did not match, its call site does not read ClientStructs' slot
+    // (see AddonLifecycleCallsiteCheck), or Finalize cannot be hooked (see AddonLifecycleHooks.Decide):
+    // the game then runs that function itself and plugins get no events for it.
+    private readonly AddonSetupHook<AtkUnitBase.Delegates.OnSetup>? onAddonSetupHook;
+    private readonly Hook<AddonFinalizeDelegate>? onAddonFinalizeHook;
+    private readonly CallHook<AtkUnitBase.Delegates.Draw>? onAddonDrawHook;
+    private readonly CallHook<AtkUnitBase.Delegates.Update>? onAddonUpdateHook;
+    private readonly Hook<AtkUnitManager.Delegates.RefreshAddon>? onAddonRefreshHook;
+    private readonly CallHook<AtkUnitBase.Delegates.OnRequestedUpdate>? onAddonRequestedUpdateHook;
 
     [ServiceManager.ServiceConstructor]
     private AddonLifecycle(TargetSigScanner sigScanner)
     {
         this.address = new AddonLifecycleAddressResolver();
         this.address.Setup(sigScanner);
+        foreach (var name in this.address.NotFound)
+            Log.Error("The {Name} signature does not match this game version; not hooking it until Dalamud is updated", name);
 
-        this.disallowedReceiveEventAddress = (nint)AtkUnitBase.StaticVirtualTablePointer->ReceiveEvent;
+        // ClientStructs leaves a vtable pointer null when its own signature does not match.
+        var unitBaseVtable = AtkUnitBase.StaticVirtualTablePointer;
+        this.receiveEventHooksAllowed = unitBaseVtable != null;
+        if (unitBaseVtable != null)
+            this.disallowedReceiveEventAddress = (nint)unitBaseVtable->ReceiveEvent;
+        else
+            Log.Error("ClientStructs has no AtkUnitBase vtable in this game version; not hooking any addon's ReceiveEvent");
 
-        var refreshAddonAddress = (nint)RaptureAtkUnitManager.StaticVirtualTablePointer->RefreshAddon;
+        var unitManagerVtable = RaptureAtkUnitManager.StaticVirtualTablePointer;
+        var refreshAddonAddress = unitManagerVtable != null ? (nint)unitManagerVtable->RefreshAddon : 0;
+        if (refreshAddonAddress == 0)
+            Log.Error("ClientStructs has no RaptureAtkUnitManager vtable in this game version; not hooking RefreshAddon");
 
-        this.onAddonSetupHook = new AddonSetupHook<AtkUnitBase.Delegates.OnSetup>(this.address.AddonSetup, this.OnAddonSetup);
-        this.onAddonFinalizeHook = Hook<AddonFinalizeDelegate>.FromAddress(this.address.AddonFinalize, this.OnAddonFinalize);
-        this.onAddonDrawHook = new CallHook<AtkUnitBase.Delegates.Draw>(this.address.AddonDraw, this.OnAddonDraw);
-        this.onAddonUpdateHook = new CallHook<AtkUnitBase.Delegates.Update>(this.address.AddonUpdate, this.OnAddonUpdate);
-        this.onAddonRefreshHook = Hook<AtkUnitManager.Delegates.RefreshAddon>.FromAddress(refreshAddonAddress, this.OnAddonRefresh);
-        this.onAddonRequestedUpdateHook = new CallHook<AtkUnitBase.Delegates.OnRequestedUpdate>(this.address.AddonOnRequestedUpdate, this.OnRequestedUpdate);
+        var verified = new List<string>();
+        bool Hookable(string name, nint callsite, byte[] opcode, int slot)
+        {
+            if (callsite == 0 || !CallsiteMatches(sigScanner, name, callsite, opcode, slot))
+                return false;
 
-        this.onAddonSetupHook.Enable();
-        this.onAddonFinalizeHook.Enable();
-        this.onAddonDrawHook.Enable();
-        this.onAddonUpdateHook.Enable();
-        this.onAddonRefreshHook.Enable();
-        this.onAddonRequestedUpdateHook.Enable();
+            verified.Add($"{name} +0x{slot:X}");
+            return true;
+        }
+
+        var usable = new AddonLifecycleHooks(
+            Setup: Hookable("OnSetup", this.address.AddonSetup, AddonLifecycleCallsiteCheck.MovR9RaxDisp32, AddonLifecycleCallsiteCheck.OnSetupSlot),
+            Finalize: this.address.AddonFinalize != 0,
+            Draw: Hookable("Draw", this.address.AddonDraw, AddonLifecycleCallsiteCheck.CallRaxDisp32, AddonLifecycleCallsiteCheck.DrawSlot),
+            Update: Hookable("Update", this.address.AddonUpdate, AddonLifecycleCallsiteCheck.CallRaxDisp32, AddonLifecycleCallsiteCheck.UpdateSlot),
+            Refresh: refreshAddonAddress != 0,
+            RequestedUpdate: Hookable("OnRequestedUpdate", this.address.AddonOnRequestedUpdate, AddonLifecycleCallsiteCheck.CallRaxDisp32, AddonLifecycleCallsiteCheck.OnRequestedUpdateSlot));
+        var hooks = AddonLifecycleHooks.Decide(usable);
+        if (hooks != usable)
+            Log.Error("Not hooking any addon event: without Finalize, listeners would never learn that an addon went away");
+
+        var disabled = hooks.DisabledChatNames(this.receiveEventHooksAllowed).ToList();
+
+        this.onAddonSetupHook = hooks.Setup ? new AddonSetupHook<AtkUnitBase.Delegates.OnSetup>(this.address.AddonSetup, this.OnAddonSetup) : null;
+        this.onAddonFinalizeHook = hooks.Finalize ? Hook<AddonFinalizeDelegate>.FromAddress(this.address.AddonFinalize, this.OnAddonFinalize) : null;
+        this.onAddonDrawHook = hooks.Draw ? new CallHook<AtkUnitBase.Delegates.Draw>(this.address.AddonDraw, this.OnAddonDraw) : null;
+        this.onAddonUpdateHook = hooks.Update ? new CallHook<AtkUnitBase.Delegates.Update>(this.address.AddonUpdate, this.OnAddonUpdate) : null;
+        this.onAddonRefreshHook = hooks.Refresh ? Hook<AtkUnitManager.Delegates.RefreshAddon>.FromAddress(refreshAddonAddress, this.OnAddonRefresh) : null;
+        this.onAddonRequestedUpdateHook = hooks.RequestedUpdate ? new CallHook<AtkUnitBase.Delegates.OnRequestedUpdate>(this.address.AddonOnRequestedUpdate, this.OnRequestedUpdate) : null;
+
+        if (verified.Count > 0)
+            Log.Information("Addon call sites agree with ClientStructs: {Sites}", string.Join(", ", verified));
+        if (disabled.Count > 0)
+            FeatureDisabledEcho.Report("AddonLifecycle.Callsites", string.Format(CallsitesDisabledChatLine, string.Join("、", disabled)));
+
+        this.onAddonSetupHook?.Enable();
+        this.onAddonFinalizeHook?.Enable();
+        this.onAddonDrawHook?.Enable();
+        this.onAddonUpdateHook?.Enable();
+        this.onAddonRefreshHook?.Enable();
+        this.onAddonRequestedUpdateHook?.Enable();
     }
 
     private delegate void AddonFinalizeDelegate(AtkUnitManager* unitManager, AtkUnitBase** atkUnitBase);
@@ -79,12 +130,12 @@ internal unsafe class AddonLifecycle : IInternalDisposableService
     /// <inheritdoc/>
     void IInternalDisposableService.DisposeService()
     {
-        this.onAddonSetupHook.Dispose();
-        this.onAddonFinalizeHook.Dispose();
-        this.onAddonDrawHook.Dispose();
-        this.onAddonUpdateHook.Dispose();
-        this.onAddonRefreshHook.Dispose();
-        this.onAddonRequestedUpdateHook.Dispose();
+        this.onAddonSetupHook?.Dispose();
+        this.onAddonFinalizeHook?.Dispose();
+        this.onAddonDrawHook?.Dispose();
+        this.onAddonUpdateHook?.Dispose();
+        this.onAddonRefreshHook?.Dispose();
+        this.onAddonRequestedUpdateHook?.Dispose();
 
         foreach (var receiveEventListener in this.ReceiveEventListeners)
         {
@@ -165,22 +216,66 @@ internal unsafe class AddonLifecycle : IInternalDisposableService
             if (!string.IsNullOrWhiteSpace(listener.AddonName) && !args.IsAddon(listener.AddonName))
                 continue;
 
+            var meter = listener.AllocationMeter;
+            var allocatedBefore = meter is null ? default : PluginAllocationMeter.Begin();
+            var span = FrameGapAttribution.Shared.Enter();
             try
             {
                 listener.FunctionDelegate.Invoke(eventType, args);
             }
             catch (Exception e)
             {
-                Log.Error(e, $"Exception in {blame} during {eventType} invoke.");
+                if (!UnresolvedAddressLog.Instance.TryAbsorb(e, meter?.PluginName, $"{eventType} listener in {blame}"))
+                    Log.Error(e, $"Exception in {blame} during {eventType} invoke.");
+            }
+            finally
+            {
+                FrameGapAttribution.Shared.ExitListener(span, listener.GapTally, eventType, listener.AddonName);
+            }
+
+            meter?.End(allocatedBefore);
+        }
+    }
+
+    // Reads the game's own code at the scan result (not the scanner's module copy): that is what the hook replaces.
+    private static bool CallsiteMatches(TargetSigScanner scanner, string name, nint callsite, byte[] opcode, int slot)
+    {
+        bool matches;
+        string evidence;
+        try
+        {
+            var length = AddonLifecycleCallsiteCheck.InstructionLength(opcode);
+            var rva = (long)callsite - (long)scanner.Module.BaseAddress;
+            if (rva < scanner.TextSectionOffset || rva + length > scanner.TextSectionOffset + scanner.TextSectionSize)
+            {
+                matches = false;
+                evidence = $"0x{callsite:X} is not inside the game's .text";
+            }
+            else
+            {
+                matches = AddonLifecycleCallsiteCheck.Matches(new ReadOnlySpan<byte>((void*)callsite, length), opcode, slot, out evidence);
             }
         }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Could not check the {Name} call site; not hooking it", name);
+            return false;
+        }
+
+        if (!matches)
+            Log.Error("Not hooking the {Name} call site at 0x{Address:X}: {Evidence}; plugins get none of its addon events until Dalamud is updated", name, callsite, evidence);
+
+        return matches;
     }
 
     private void RegisterReceiveEventHook(AtkUnitBase* addon)
     {
+        if (!this.receiveEventHooksAllowed)
+            return;
+
         // Hook the addon's ReceiveEvent function here, but only enable the hook if we have an active listener.
         // Disallows hooking the core internal event handler.
-        var addonName = addon->NameString;
+        var addonName = NativeStringUtil.GetAddonName(addon);
         var receiveEventAddress = (nint)addon->VirtualTable->ReceiveEvent;
         if (receiveEventAddress != this.disallowedReceiveEventAddress)
         {
@@ -262,7 +357,7 @@ internal unsafe class AddonLifecycle : IInternalDisposableService
     {
         try
         {
-            var addonName = atkUnitBase[0]->NameString;
+            var addonName = NativeStringUtil.GetAddonName(atkUnitBase[0]);
             this.UnregisterReceiveEventHook(addonName);
         }
         catch (Exception e)
@@ -277,7 +372,7 @@ internal unsafe class AddonLifecycle : IInternalDisposableService
 
         try
         {
-            this.onAddonFinalizeHook.Original(unitManager, atkUnitBase);
+            this.onAddonFinalizeHook!.Original(unitManager, atkUnitBase);
         }
         catch (Exception e)
         {
@@ -339,7 +434,7 @@ internal unsafe class AddonLifecycle : IInternalDisposableService
 
         try
         {
-            result = this.onAddonRefreshHook.Original(thisPtr, addon, valueCount, values);
+            result = this.onAddonRefreshHook!.Original(thisPtr, addon, valueCount, values);
         }
         catch (Exception e)
         {
@@ -388,6 +483,18 @@ internal class AddonLifecyclePluginScoped : IInternalDisposableService, IAddonLi
     private readonly AddonLifecycle addonLifecycleService = Service<AddonLifecycle>.Get();
 
     private readonly List<AddonLifecycleEventListener> eventListeners = new();
+    private readonly PluginAllocationMeter allocationMeter;
+    private readonly FrameGapAttribution.Tally gapTally;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="AddonLifecyclePluginScoped"/> class.
+    /// </summary>
+    /// <param name="plugin">The plugin this instance belongs to.</param>
+    internal AddonLifecyclePluginScoped(LocalPlugin plugin)
+    {
+        this.allocationMeter = new PluginAllocationMeter(plugin.InternalName, PluginAllocationMeter.AddonEvents);
+        this.gapTally = new FrameGapAttribution.Tally(plugin.InternalName);
+    }
 
     /// <inheritdoc/>
     void IInternalDisposableService.DisposeService()
@@ -396,6 +503,8 @@ internal class AddonLifecyclePluginScoped : IInternalDisposableService, IAddonLi
         {
             this.addonLifecycleService.UnregisterListener(listener);
         }
+
+        this.allocationMeter.Retire();
     }
 
     /// <inheritdoc/>
@@ -410,7 +519,7 @@ internal class AddonLifecyclePluginScoped : IInternalDisposableService, IAddonLi
     /// <inheritdoc/>
     public void RegisterListener(AddonEvent eventType, string addonName, IAddonLifecycle.AddonEventDelegate handler)
     {
-        var listener = new AddonLifecycleEventListener(eventType, addonName, handler);
+        var listener = new AddonLifecycleEventListener(eventType, addonName, handler) { AllocationMeter = this.allocationMeter, GapTally = this.gapTally };
         this.eventListeners.Add(listener);
         this.addonLifecycleService.RegisterListener(listener);
     }

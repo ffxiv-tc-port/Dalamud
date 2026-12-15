@@ -5,6 +5,8 @@ using System.IO;
 using System.Linq;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading.Tasks;
 
 using Dalamud.Game.Text;
@@ -47,6 +49,8 @@ internal sealed class DalamudConfiguration : IInternalDisposableService
         Formatting = Formatting.Indented,
     };
 
+    private static readonly object GitHubTokenCacheLock = new();
+
     [JsonIgnore]
     private string? configPath;
 
@@ -54,6 +58,11 @@ internal sealed class DalamudConfiguration : IInternalDisposableService
     private bool isSaveQueued;
 
     private Task? writeTask;
+
+    // Every whitelisted request reads the token; decrypting once per stored blob keeps a blob this account
+    // cannot decrypt down to one Warning instead of one per request.
+    [JsonIgnore]
+    private (string Protected, string? Plain)? gitHubTokenCache;
 
     /// <summary>
     /// Delegate for the <see cref="DalamudConfiguration.DalamudConfigurationSaved"/> event that occurs when the dalamud configuration is saved.
@@ -67,12 +76,12 @@ internal sealed class DalamudConfiguration : IInternalDisposableService
     public event DalamudConfigurationSavedDelegate? DalamudConfigurationSaved;
 
     /// <summary>
-    /// Gets or sets main Repo Url for Dalamud Plugin init. Default is PluginRepository.MainRepoUrlDailyRoutines
+    /// Gets or sets the main plugin repository URL. Empty means no main repository is loaded.
     /// </summary>
-    public string MainRepoUrl { get; set; } = PluginRepository.MainRepoUrlDailyRoutines;
+    public string MainRepoUrl { get; set; } = string.Empty;
 
     /// <summary>
-    /// Gets or sets a value indicating whether gets or sets main Repo Url for Dalamud Plugin init. Default is PluginRepository.MainRepoUrlDailyRoutines
+    /// Gets or sets a value indicating whether the plugin installer groups available plugins by repository.
     /// </summary>
     public bool UseSoilPluginManager { get; set; } = true;
 
@@ -90,6 +99,12 @@ internal sealed class DalamudConfiguration : IInternalDisposableService
     /// Gets or sets a value indicating whether a message should be sent in chat once a duty is found.
     /// </summary>
     public bool DutyFinderChatMessage { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether command help messages should be shown next to the
+    /// command in the chat box's autocompletion list.
+    /// </summary>
+    public bool ShowCommandHelpInCompletion { get; set; } = true;
 
     /// <summary>
     /// Gets or sets the language code to load Dalamud localization with.
@@ -354,6 +369,50 @@ internal sealed class DalamudConfiguration : IInternalDisposableService
     /// Gets or sets the proxy port.
     /// </summary>
     public int ProxyPort { get; set; } = 1080;
+
+    /// <summary>
+    /// Gets or sets the GitHub token, encrypted with the Windows user's DPAPI key and then
+    /// Base64-encoded. This is the only form of it that ever reaches disk.
+    /// </summary>
+    /// <remarks>
+    /// Neither this nor <see cref="GitHubToken"/> may be written to a log, a crash report or
+    /// the UI: the configuration file is routinely read whole by tooling.
+    /// </remarks>
+    public string? GitHubTokenProtected { get; set; }
+
+    /// <summary>
+    /// Gets or sets the plaintext GitHub token. Null when none is stored, and also when the
+    /// stored blob cannot be decrypted by the current Windows account.
+    /// </summary>
+    [JsonIgnore]
+    public string? GitHubToken
+    {
+        get
+        {
+            var protectedBase64 = this.GitHubTokenProtected;
+            if (string.IsNullOrEmpty(protectedBase64))
+                return null;
+
+            lock (GitHubTokenCacheLock)
+            {
+                if (this.gitHubTokenCache is { } cached && string.Equals(cached.Protected, protectedBase64, StringComparison.Ordinal))
+                    return cached.Plain;
+
+                var plain = UnprotectSecret(protectedBase64);
+                this.gitHubTokenCache = (protectedBase64, plain);
+                return plain;
+            }
+        }
+
+        set => this.GitHubTokenProtected = ProtectSecret(value);
+    }
+
+    /// <summary>
+    /// Gets or sets how many connections one plugin download may use at once, each fetching a different part of the file.
+    /// 1 downloads it over a single connection, the way it always was; values above
+    /// <see cref="Plugin.Internal.PluginManager.MaxPluginDownloadConnections"/> count as that.
+    /// </summary>
+    public int PluginDownloadConnections { get; set; } = 8;
     
     /// <summary>
     /// Gets or sets the default UI preset.
@@ -383,6 +442,17 @@ internal sealed class DalamudConfiguration : IInternalDisposableService
     /// True indicates the opposite.
     /// </summary>
     public bool DtrSwapDirection { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether DTR entries that do not fit continue on another row.
+    /// </summary>
+    public bool DtrWrapWhenTooLong { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets the maximum width of one row of DTR entries, in unscaled bar units.
+    /// 0 means entries only wrap at the screen edge.
+    /// </summary>
+    public int DtrWrapWidth { get; set; } = 500;
 
     /// <summary>
     /// Gets or sets a value indicating whether the title screen menu is shown.
@@ -490,6 +560,12 @@ internal sealed class DalamudConfiguration : IInternalDisposableService
 
     /// <summary>Gets or sets a value indicating whether to track texture allocation by plugins.</summary>
     public bool UseTexturePluginTracking { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether to sample the whole process's allocations by thread and type, logged hourly.
+    /// Off unless turned on in settings; it costs the framework thread time every frame while on.
+    /// </summary>
+    public bool PerfDiagAllocationSampling { get; set; }
 
     /// <summary>
     /// Gets or sets the page of the plugin installer that is shown by default when opened.
@@ -653,6 +729,41 @@ internal sealed class DalamudConfiguration : IInternalDisposableService
                                         ? Plugin.Internal.AutoUpdate.AutoUpdateBehavior.UpdateAll
                                         : Plugin.Internal.AutoUpdate.AutoUpdateBehavior.OnlyNotify;
 #pragma warning restore CS0618
+    }
+
+    private static string? ProtectSecret(string? plaintext)
+    {
+        if (string.IsNullOrEmpty(plaintext))
+            return null;
+
+        try
+        {
+            return Convert.ToBase64String(
+                ProtectedData.Protect(Encoding.UTF8.GetBytes(plaintext), null, DataProtectionScope.CurrentUser));
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Could not encrypt the GitHub token; it will not be stored");
+            return null;
+        }
+    }
+
+    private static string? UnprotectSecret(string? protectedBase64)
+    {
+        if (string.IsNullOrEmpty(protectedBase64))
+            return null;
+
+        try
+        {
+            return Encoding.UTF8.GetString(
+                ProtectedData.Unprotect(
+                    Convert.FromBase64String(protectedBase64), null, DataProtectionScope.CurrentUser));
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Could not decrypt the stored GitHub token; it has to be entered again");
+            return null;
+        }
     }
 
     private void Save()

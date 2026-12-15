@@ -16,6 +16,7 @@ using Dalamud.Plugin.Internal.Types;
 using Dalamud.Plugin.Services;
 
 using FFXIVClientStructs.FFXIV.Client.Graphics;
+using FFXIVClientStructs.FFXIV.Client.Graphics.Kernel;
 using FFXIVClientStructs.FFXIV.Client.System.Memory;
 using FFXIVClientStructs.FFXIV.Client.System.String;
 using FFXIVClientStructs.FFXIV.Component.GUI;
@@ -29,6 +30,8 @@ namespace Dalamud.Game.Gui.Dtr;
 internal sealed unsafe class DtrBar : IInternalDisposableService, IDtrBar
 {
     private const uint BaseNodeId = 1000;
+    private const float DefaultRowHeight = 24;
+    private const float HiddenNodeX = -10000;
 
     private static readonly ModuleLog Log = new("DtrBar");
 
@@ -62,6 +65,22 @@ internal sealed unsafe class DtrBar : IInternalDisposableService, IDtrBar
 
     private uint runningNodeIds = BaseNodeId;
     private float entryStartPos = float.NaN;
+
+    // Framework thread only. Feeds the one-time diagnostic in RecreateNodes.
+    private bool finalizedSinceRecreate;
+    private bool staleNodesLogged;
+
+    // Written by Update, read by FixCollision; both run on the framework thread.
+    private int layoutRowCount;
+    private float layoutWidestRowWidth;
+    private float layoutRowPitch;
+    private bool screenSizeUnavailable;
+
+    // The bar's collision node vertical span as the game set it, and what we last wrote over it (NaN = nothing).
+    private float collisionNativeY;
+    private ushort collisionNativeHeight;
+    private float collisionAppliedY = float.NaN;
+    private ushort collisionAppliedHeight;
 
     [ServiceManager.ServiceConstructor]
     private DtrBar()
@@ -240,6 +259,8 @@ internal sealed unsafe class DtrBar : IInternalDisposableService, IDtrBar
                 this.entries.Clear();
                 this.entriesReadOnlyCopy = null;
                 this.entriesLock.ExitWriteLock();
+
+                this.RestoreCollisionSpan();
             }).Wait();
 
         this.framework.Update -= this.Update;
@@ -264,6 +285,8 @@ internal sealed unsafe class DtrBar : IInternalDisposableService, IDtrBar
             toRemove.Storage->Dtor(true);
             toRemove.Storage = null;
         }
+
+        toRemove.AppliedText = null;
     }
 
     /// <summary>
@@ -297,7 +320,10 @@ internal sealed unsafe class DtrBar : IInternalDisposableService, IDtrBar
         {
             found = this.entries[i].Title == title;
             if (found)
+            {
                 this.entries[i].Dirty = true;
+                this.entries[i].AppliedText = null;
+            }
         }
 
         this.entriesLock.ExitReadLock();
@@ -352,7 +378,10 @@ internal sealed unsafe class DtrBar : IInternalDisposableService, IDtrBar
         // We haven't calculated the native size yet, so we don't know where to start positioning.
         if (float.IsNaN(this.entryStartPos)) return;
 
-        var runningXPos = this.entryStartPos;
+        var wrap = this.configuration.DtrWrapWhenTooLong;
+        var rowLimit = wrap ? this.ComputeRowLimit(dtr) : float.PositiveInfinity;
+        var rowPitch = wrap ? this.ComputeRowPitch(dtr) : 0f;
+        var cursor = default(DtrRowCursor);
 
         this.entriesLock.EnterUpgradeableReadLock();
         for (var i = 0; i < this.entries.Count; i++)
@@ -385,38 +414,48 @@ internal sealed unsafe class DtrBar : IInternalDisposableService, IDtrBar
                 if (nodeHidden)
                     node->ToggleVisibility(true);
 
-                if (data is { Added: true, Text: not null, TextNode: not null } && (data.Dirty || nodeHidden))
+                var text = data.Text;
+                if (data is { Added: true, TextNode: not null } && text is not null && (data.Dirty || nodeHidden))
                 {
-                    if (data.Storage == null)
+                    // Plugins that set the same text every frame would otherwise re-encode and re-measure every frame.
+                    if (nodeHidden)
+                        data.AppliedText = null;
+
+                    var encoded = data.EncodeIfChanged(text);
+                    if (encoded is not null)
                     {
-                        data.Storage = Utf8String.CreateEmpty();
+                        if (data.Storage == null)
+                        {
+                            data.Storage = Utf8String.CreateEmpty();
+                        }
+
+                        data.Storage->SetString(encoded);
+                        node->SetText(data.Storage->StringPtr);
+
+                        ushort w = 0, h = 0;
+                        node->GetTextDrawSize(&w, &h, node->NodeText.StringPtr);
+                        node->SetWidth(w);
+                        data.AppliedText = encoded;
                     }
-
-                    data.Storage->SetString(data.Text.EncodeWithNullTerminator());
-                    node->SetText(data.Storage->StringPtr);
-
-                    ushort w = 0, h = 0;
-                    node->GetTextDrawSize(&w, &h, node->NodeText.StringPtr);
-                    node->SetWidth(w);
                 }
 
                 var elementWidth = data.TextNode->Width + this.configuration.DtrSpacing;
+                var offset = DtrBarLayout.Place(ref cursor, elementWidth, rowLimit);
+                var y = 2 + (cursor.Row * rowPitch);
 
                 if (this.configuration.DtrSwapDirection)
-                {
-                    data.TextNode->SetPositionFloat(runningXPos + this.configuration.DtrSpacing, 2);
-                    runningXPos += elementWidth;
-                }
+                    data.TextNode->SetPositionFloat(this.entryStartPos + offset + this.configuration.DtrSpacing, y);
                 else
-                {
-                    runningXPos -= elementWidth;
-                    data.TextNode->SetPositionFloat(runningXPos, 2);
-                }
+                    data.TextNode->SetPositionFloat(this.entryStartPos - offset - elementWidth, y);
             }
             else if (!nodeHidden)
             {
                 // If we want the node hidden, shift it up, to prevent collision conflicts
                 node->SetYFloat(-collisionNode->Height * dtr->RootNode->ScaleX);
+
+                // Rows wrapped upwards can sit exactly where hidden nodes are parked; move them sideways too.
+                if (wrap)
+                    node->SetXFloat(HiddenNodeX);
                 node->ToggleVisibility(false);
             }
 
@@ -424,6 +463,71 @@ internal sealed unsafe class DtrBar : IInternalDisposableService, IDtrBar
         }
 
         this.entriesLock.ExitUpgradeableReadLock();
+
+        this.layoutRowCount = cursor.RowCount;
+        this.layoutWidestRowWidth = cursor.WidestRowUsed;
+        this.layoutRowPitch = rowPitch;
+    }
+
+    /// <summary>
+    /// Row limit in bar units: the user's maximum width, tightened by the room left before the screen edge.
+    /// </summary>
+    private float ComputeRowLimit(AtkUnitBase* dtr)
+    {
+        var root = dtr->RootNode;
+        var scale = root->ScaleX;
+        var room = float.NaN;
+        if (scale > 0)
+        {
+            var startOnScreen = root->X + (this.entryStartPos * scale);
+            if (!this.configuration.DtrSwapDirection)
+            {
+                room = startOnScreen / scale;
+            }
+            else
+            {
+                var screenWidth = this.GetScreenSize().X;
+                if (screenWidth > 0)
+                    room = (screenWidth - startOnScreen) / scale;
+            }
+        }
+
+        return DtrBarLayout.RowLimit(this.configuration.DtrWrapWidth, room);
+    }
+
+    /// <summary>
+    /// Signed Y distance between rows in bar units; negative when rows stack upwards.
+    /// </summary>
+    private float ComputeRowPitch(AtkUnitBase* dtr)
+    {
+        // The native height, not the current one: FixCollision grows the node to cover every row.
+        float height = this.collisionNativeHeight > 0 ? this.collisionNativeHeight : DefaultRowHeight;
+
+        var root = dtr->RootNode;
+        var centerY = root->Y + (root->Height * root->ScaleY / 2);
+        return DtrBarLayout.WrapUpwards(centerY, this.GetScreenSize().Y) ? -height : height;
+    }
+
+    /// <summary>
+    /// Game screen size, or zero when unknown. Never throws: a failed lookup disables it for the session.
+    /// </summary>
+    private System.Numerics.Vector2 GetScreenSize()
+    {
+        if (this.screenSizeUnavailable)
+            return default;
+
+        try
+        {
+            // Device.Instance() is a pointer slot that stays null until the graphics device exists.
+            var device = Device.Instance();
+            return device == null ? default : new System.Numerics.Vector2(device->Width, device->Height);
+        }
+        catch (Exception ex)
+        {
+            this.screenSizeUnavailable = true;
+            Log.Warning(ex, "Screen size unavailable; server info bar wrapping falls back to the configured width and rows below the bar");
+            return default;
+        }
     }
 
     private void FixCollision(AddonEvent eventType, AddonArgs addonInfo)
@@ -438,6 +542,11 @@ internal sealed unsafe class DtrBar : IInternalDisposableService, IDtrBar
         for (var index = 0; index < addon->UldManager.NodeListCount; index++)
         {
             var node = addon->UldManager.NodeList[index];
+
+            // NodeListCount only bounds the array; individual slots may still be null.
+            // Dereferencing one is an AccessViolation, which cannot be caught.
+            if (node == null) continue;
+
             if (node->IsVisible())
             {
                 var nodeId = node->NodeId;
@@ -464,6 +573,14 @@ internal sealed unsafe class DtrBar : IInternalDisposableService, IDtrBar
 
         if (collisionNode == null) return;
 
+        // Entry nodes outside this node never see the cursor: the game hit-tests an addon's window
+        // collision node before its child nodes. So with extra rows it spans the widest row and all rows.
+        var rowCount = this.configuration.DtrWrapWhenTooLong ? this.layoutRowCount : 0;
+        if (rowCount > 1)
+            additionalWidth = (int)MathF.Ceiling(this.layoutWidestRowWidth);
+
+        this.UpdateCollisionSpan(collisionNode, rowCount);
+
         var nativeWidth = addon->RootNode->Width - (int)minX;
         var targetX = minX - (this.configuration.DtrSwapDirection ? 0 : additionalWidth);
         var targetWidth = (ushort)(nativeWidth + additionalWidth);
@@ -480,7 +597,60 @@ internal sealed unsafe class DtrBar : IInternalDisposableService, IDtrBar
 
     private void PreFinalize(AddonEvent type, AddonArgs args)
     {
+        this.finalizedSinceRecreate = true;
         this.entryStartPos = float.NaN;
+        this.layoutRowCount = 0;
+        this.collisionAppliedY = float.NaN;
+    }
+
+    /// <summary>
+    /// Grow the bar's collision node vertically over every row, or put the game's span back with one row.
+    /// Without wrapping this never writes: the node's current span is taken as native and kept.
+    /// </summary>
+    private void UpdateCollisionSpan(AtkResNode* collisionNode, int rowCount)
+    {
+        // Anything other than what we last wrote is the game's own value.
+        if (float.IsNaN(this.collisionAppliedY) ||
+            collisionNode->Height != this.collisionAppliedHeight ||
+            Math.Abs(collisionNode->Y - this.collisionAppliedY) > 0.0001)
+        {
+            this.collisionNativeY = collisionNode->Y;
+            this.collisionNativeHeight = collisionNode->Height;
+            this.collisionAppliedY = float.NaN;
+        }
+
+        var (y, height) = DtrBarLayout.CollisionSpan(this.collisionNativeY, this.collisionNativeHeight, this.layoutRowPitch, rowCount);
+        if (collisionNode->Height != height || Math.Abs(collisionNode->Y - y) > 0.0001)
+        {
+            collisionNode->SetHeight(height);
+            collisionNode->SetYFloat(y);
+        }
+
+        var isNative = height == this.collisionNativeHeight && Math.Abs(y - this.collisionNativeY) <= 0.0001;
+        this.collisionAppliedY = isNative ? float.NaN : y;
+        this.collisionAppliedHeight = height;
+    }
+
+    /// <summary>
+    /// Put collision node 17's span back to the game's value if we changed it. Framework thread only.
+    /// </summary>
+    private void RestoreCollisionSpan()
+    {
+        if (float.IsNaN(this.collisionAppliedY)) return;
+
+        var dtr = this.GetDtr();
+        if (dtr == null || dtr->RootNode == null || dtr->UldManager.NodeList == null) return;
+
+        var collisionNode = dtr->GetNodeById(17);
+        if (collisionNode != null &&
+            collisionNode->Height == this.collisionAppliedHeight &&
+            Math.Abs(collisionNode->Y - this.collisionAppliedY) <= 0.0001)
+        {
+            collisionNode->SetHeight(this.collisionNativeHeight);
+            collisionNode->SetYFloat(this.collisionNativeY);
+        }
+
+        this.collisionAppliedY = float.NaN;
     }
 
     /// <summary>
@@ -491,7 +661,12 @@ internal sealed unsafe class DtrBar : IInternalDisposableService, IDtrBar
     {
         for (var i = 0; i < dtr->UldManager.NodeListCount; i++)
         {
-            if (dtr->UldManager.NodeList[i]->NodeId > 1000)
+            var node = dtr->UldManager.NodeList[i];
+
+            // NodeListCount only bounds the array; individual slots may still be null.
+            if (node == null) continue;
+
+            if (node->NodeId > 1000)
                 return true;
         }
 
@@ -501,12 +676,34 @@ internal sealed unsafe class DtrBar : IInternalDisposableService, IDtrBar
     private void RecreateNodes()
     {
         this.runningNodeIds = BaseNodeId;
+        var finalized = this.finalizedSinceRecreate;
+        this.finalizedSinceRecreate = false;
+        var dropped = 0;
 
+        // The old nodes hung off the previous _DTR, which may already be freed: forget them without reading,
+        // unlinking or destroying them. If that addon were still alive this only leaves a stray node, never a crash.
         this.entriesLock.EnterReadLock();
         this.eventHandles.Clear();
         foreach (var entry in this.entries)
+        {
             entry.Added = false;
+            if (entry.TextNode != null)
+            {
+                entry.TextNode = null;
+                dropped++;
+            }
+        }
+
         this.entriesLock.ExitReadLock();
+
+        if (dropped > 0 && !this.staleNodesLogged)
+        {
+            this.staleNodesLogged = true;
+            Log.Information(
+                "_DTR was rebuilt; skipped {Count} old entry nodes without touching them (_DTR finalize seen: {Finalized}). Logged once per session",
+                dropped,
+                finalized);
+        }
     }
 
     private bool AddNode(DtrBarEntry data)
@@ -526,19 +723,20 @@ internal sealed unsafe class DtrBar : IInternalDisposableService, IDtrBar
 
         var lastChild = dtr->RootNode->ChildNode;
         while (lastChild->PrevSiblingNode != null) lastChild = lastChild->PrevSiblingNode;
-        Log.Debug($"Found last sibling: {(ulong)lastChild:X}");
+        Log.Verbose($"Found last sibling: {(ulong)lastChild:X}");
         lastChild->PrevSiblingNode = (AtkResNode*)node;
         node->ParentNode = lastChild->ParentNode;
         node->NextSiblingNode = lastChild;
 
         dtr->RootNode->ChildCount = (ushort)(dtr->RootNode->ChildCount + 1);
-        Log.Debug("Set last sibling of DTR and updated child count");
+        Log.Verbose("Set last sibling of DTR and updated child count");
 
         dtr->UldManager.UpdateDrawNodeList();
         dtr->UpdateCollisionNodeList(false);
-        Log.Debug("Updated node draw list");
+        Log.Verbose("Updated node draw list");
 
         data.Dirty = true;
+        data.AppliedText = null;
         return true;
     }
 
@@ -569,10 +767,10 @@ internal sealed unsafe class DtrBar : IInternalDisposableService, IDtrBar
         data.TextNode = null;
 
         dtr->RootNode->ChildCount = (ushort)(dtr->RootNode->ChildCount - 1);
-        Log.Debug("Set last sibling of DTR and updated child count");
+        Log.Verbose("Set last sibling of DTR and updated child count");
         dtr->UldManager.UpdateDrawNodeList();
         dtr->UpdateCollisionNodeList(false);
-        Log.Debug("Updated node draw list");
+        Log.Verbose("Updated node draw list");
     }
 
     private AtkTextNode* MakeNode(uint nodeId)
@@ -628,7 +826,7 @@ internal sealed unsafe class DtrBar : IInternalDisposableService, IDtrBar
             switch (atkEventType)
             {
                 case AddonEventType.MouseOver:
-                    AtkStage.Instance()->TooltipManager.ShowTooltip(addon->Id, node, dtrBarEntry.Tooltip.Encode());
+                    AtkStage.Instance()->TooltipManager.ShowTooltip(addon->Id, node, dtrBarEntry.Tooltip.EncodeWithNullTerminator());
                     break;
 
                 case AddonEventType.MouseOut:

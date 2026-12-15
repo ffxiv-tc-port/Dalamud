@@ -133,20 +133,25 @@ internal class ReliableFileStorage : IInternalDisposableService
             this.db.RunInTransaction(() =>
             {
                 var normalizedPath = NormalizePath(path);
-                var file = this.db.Table<DbFile>().FirstOrDefault(f => f.Path == normalizedPath && f.ContainerId == containerId);
-                if (file == null)
+
+                // Only the key: loading the old row would read back its whole Data just to overwrite it.
+                var existing = this.db.Query<DbFileKey>(
+                    "select \"Id\" from \"DbFile\" where ((\"Path\" = ?) and (\"ContainerId\" = ?)) limit 1",
+                    normalizedPath,
+                    containerId);
+                var file = new DbFile
                 {
-                    file = new DbFile
-                    {
-                        ContainerId = containerId,
-                        Path = normalizedPath,
-                        Data = bytes,
-                    };
+                    ContainerId = containerId,
+                    Path = normalizedPath,
+                    Data = bytes,
+                };
+                if (existing.Count == 0)
+                {
                     this.db.Insert(file);
                 }
                 else
                 {
-                    file.Data = bytes;
+                    file.Id = existing[0].Id;
                     this.db.Update(file);
                 }
 
@@ -291,6 +296,26 @@ internal class ReliableFileStorage : IInternalDisposableService
         }
     }
 
+    /// <summary>
+    /// Reads the backup copy of a file, telling a missing copy apart from a database that could not be read.
+    /// </summary>
+    /// <param name="path">The path of the file.</param>
+    /// <param name="containerId">The container to read from.</param>
+    /// <returns>The copy, or null if there is no backup database or it has no copy of this file.</returns>
+    /// <exception cref="SQLiteException">The database could not be read (for example busy or an I/O error).</exception>
+    internal byte[]? ReadBackupOrNull(string path, Guid containerId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        if (this.db == null)
+            return null;
+
+        // Not Table<T>(): its query stops at the first step that is not a row, so a busy database reads as "no copy".
+        return this.db.ExecuteScalar<byte[]?>(
+            "select \"Data\" from \"DbFile\" where ((\"Path\" = ?) and (\"ContainerId\" = ?)) limit 1",
+            NormalizePath(path),
+            containerId);
+    }
+
     /// <inheritdoc/>
     void IInternalDisposableService.DisposeService()
     {
@@ -331,5 +356,10 @@ internal class ReliableFileStorage : IInternalDisposableService
         public string Path { get; set; } = null!;
 
         public byte[] Data { get; set; } = null!;
+    }
+
+    private class DbFileKey
+    {
+        public int Id { get; set; }
     }
 }

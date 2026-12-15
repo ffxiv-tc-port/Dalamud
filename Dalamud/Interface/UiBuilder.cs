@@ -11,11 +11,13 @@ using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.Gui;
 using Dalamud.Interface.FontIdentifier;
 using Dalamud.Interface.Internal;
+using Dalamud.Interface.Internal.Asserts;
 using Dalamud.Interface.ManagedFontAtlas;
 using Dalamud.Interface.ManagedFontAtlas.Internals;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Internal.Types;
 using Dalamud.Utility;
+using Dalamud.Utility.Internal;
 using Serilog;
 
 namespace Dalamud.Interface;
@@ -286,6 +288,9 @@ public sealed class UiBuilder : IDisposable, IUiBuilder
     private readonly LocalPlugin plugin;
     private readonly Stopwatch stopwatch;
     private readonly HitchDetector hitchDetector;
+    private readonly PluginAllocationMeter drawAllocations;
+    private readonly FrameGapAttribution.Tally drawTally;
+    private readonly ImGuiStackMeter drawStacks;
     private readonly string namespaceName;
     private readonly InterfaceManager interfaceManager = Service<InterfaceManager>.Get();
     private readonly Framework framework = Service<Framework>.Get();
@@ -319,6 +324,14 @@ public sealed class UiBuilder : IDisposable, IUiBuilder
             this.hitchDetector = new HitchDetector($"UiBuilder({namespaceName})", this.configuration.UiBuilderHitch);
             this.namespaceName = namespaceName;
             this.plugin = plugin;
+            this.drawTally = new FrameGapAttribution.Tally(plugin.InternalName);
+            UnresolvedAddressLog.Instance.RememberDisplayName(plugin.InternalName, plugin.Name);
+
+            // 放在訂閱 Draw 之前：清理是後進先出，先退訂 Draw 才讓計數器退役。
+            this.drawAllocations = new PluginAllocationMeter(plugin.InternalName, PluginAllocationMeter.Draw);
+            this.scopedFinalizer.Add(this.drawAllocations.Retire);
+            this.drawStacks = ImGuiStackReport.Shared.CreateMeter(plugin.InternalName);
+            this.scopedFinalizer.Add(this.drawStacks.Retire);
 
             this.interfaceManager.Draw += this.OnDraw;
             this.scopedFinalizer.Add(() => this.interfaceManager.Draw -= this.OnDraw);
@@ -747,6 +760,19 @@ public sealed class UiBuilder : IDisposable, IUiBuilder
 
     private void OnDraw()
     {
+        var start = FrameGapAttribution.Shared.BeginDraw();
+        try
+        {
+            this.DrawPlugin();
+        }
+        finally
+        {
+            FrameGapAttribution.Shared.EndDraw(start, this.drawTally);
+        }
+    }
+
+    private void DrawPlugin()
+    {
         this.hitchDetector.Start();
 
         var clientState = Service<ClientState>.Get();
@@ -776,6 +802,7 @@ public sealed class UiBuilder : IDisposable, IUiBuilder
             this.ShowUi?.InvokeSafely();
         }
 
+        AssertHandler.DrawingPlugin = this.drawAllocations.PluginName;
         ImGui.PushID(this.namespaceName);
         if (DoStats)
         {
@@ -798,9 +825,12 @@ public sealed class UiBuilder : IDisposable, IUiBuilder
             ImGui.End();
         }
 
+        // 要使用者回報的診斷：量這個插件的 Draw 配置了多少記憶體，找週期性 GC 的來源。
+        var allocatedBefore = PluginAllocationMeter.Begin();
+        var stacksBefore = ImGuiStackDepths.Capture();
         try
         {
-            this.Draw?.InvokeSafely();
+            this.InvokeDrawHandlers();
         }
         catch (Exception ex)
         {
@@ -811,6 +841,8 @@ public sealed class UiBuilder : IDisposable, IUiBuilder
             this.hasErrorWindow = true;
         }
 
+        this.drawStacks.Record(stacksBefore, ImGuiStackDepths.Capture());
+        this.drawAllocations.End(allocatedBefore);
         this.FrameCount++;
 
         if (DoStats)
@@ -823,8 +855,26 @@ public sealed class UiBuilder : IDisposable, IUiBuilder
         }
 
         ImGui.PopID();
+        AssertHandler.DrawingPlugin = null;
 
         this.hitchDetector.Stop();
+    }
+
+    // Same as InvokeSafely(), except that a ClientStructs address this game version lacks is logged once, not every frame.
+    private void InvokeDrawHandlers()
+    {
+        foreach (var handler in Delegate.EnumerateInvocationList(this.Draw))
+        {
+            try
+            {
+                handler();
+            }
+            catch (Exception ex)
+            {
+                if (!UnresolvedAddressLog.Instance.TryAbsorb(ex, this.plugin.InternalName, $"{nameof(IUiBuilder)}::{nameof(IUiBuilder.Draw)}"))
+                    Log.Error(ex, "Exception during raise of {handler}", handler.Method);
+            }
+        }
     }
 
     private void OnResizeBuffers()

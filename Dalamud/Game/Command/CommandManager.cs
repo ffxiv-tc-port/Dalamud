@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Threading;
 
 using Dalamud.Console;
 using Dalamud.Hooking;
@@ -11,6 +12,7 @@ using Dalamud.Logging.Internal;
 using Dalamud.Plugin.Internal.Types;
 using Dalamud.Plugin.Services;
 using Dalamud.Utility;
+using Dalamud.Utility.Internal;
 
 using FFXIVClientStructs.FFXIV.Client.System.String;
 using FFXIVClientStructs.FFXIV.Client.UI;
@@ -24,7 +26,12 @@ namespace Dalamud.Game.Command;
 [ServiceManager.EarlyLoadedService]
 internal sealed unsafe class CommandManager : IInternalDisposableService, ICommandManager
 {
+    /// <summary>Ends the notice instead of pointing at /xllog: without the hook no typed command reaches Dalamud.</summary>
+    internal const string CommandsOffHint = "打字的 / 指令（含 /xllog、/xlplugins、/xlsettings）這次都無效；要開 Dalamud 請改用 ESC 系統選單裡的 Dalamud 項目或標題畫面的選單。";
+
     private static readonly ModuleLog Log = new("Command");
+
+    private static readonly DetourFault DebugCommandFault = new("CommandManager.TryInvokeDebugCommand", "執行插件指令");
 
     private readonly ConcurrentDictionary<string, IReadOnlyCommandInfo> commandMap = new();
     private readonly ConcurrentDictionary<(string, IReadOnlyCommandInfo), string> commandAssemblyNameMap = new();
@@ -34,13 +41,18 @@ internal sealed unsafe class CommandManager : IInternalDisposableService, IComma
     [ServiceManager.ServiceDependency]
     private readonly ConsoleManager console = Service<ConsoleManager>.Get();
 
+    private int changeCount;
+
     [ServiceManager.ServiceConstructor]
-    private CommandManager(Dalamud dalamud)
+    private CommandManager(Dalamud dalamud, TargetSigScanner sigScanner)
     {
-        this.tryInvokeDebugCommandHook = Hook<ShellCommands.Delegates.TryInvokeDebugCommand>.FromAddress(
-            (nint)ShellCommands.MemberFunctionPointers.TryInvokeDebugCommand,
-            this.OnTryInvokeDebugCommand);
-        this.tryInvokeDebugCommandHook.Enable();
+        var targets = HookTargets.For(nameof(CommandManager), sigScanner);
+        var tryInvokeDebugCommand = FindHookTarget(targets);
+        this.tryInvokeDebugCommandHook = tryInvokeDebugCommand != 0
+                                             ? Hook<ShellCommands.Delegates.TryInvokeDebugCommand>.FromAddress(tryInvokeDebugCommand, this.OnTryInvokeDebugCommand)
+                                             : null;
+        targets.ReportDisabled(CommandsOffHint);
+        this.tryInvokeDebugCommandHook?.Enable();
 
         this.console.Invoke += this.ConsoleOnInvoke;
     }
@@ -57,6 +69,12 @@ internal sealed unsafe class CommandManager : IInternalDisposableService, IComma
 
     /// <inheritdoc/>
     public ReadOnlyDictionary<string, IReadOnlyCommandInfo> Commands => new(this.commandMap);
+
+    /// <summary>
+    /// Gets a number that changes after every add or remove, once both command tables are updated.
+    /// A reader that sees the same number before and after reading the tables read an unchanged set.
+    /// </summary>
+    internal int ChangeCount => Volatile.Read(ref this.changeCount);
 
     /// <inheritdoc/>
     public bool ProcessCommand(string content)
@@ -141,10 +159,12 @@ internal sealed unsafe class CommandManager : IInternalDisposableService, IComma
         if (!this.commandAssemblyNameMap.TryAdd((command, info), loaderAssemblyName))
         {
             this.commandMap.Remove(command, out _);
+            Interlocked.Increment(ref this.changeCount);
             Log.Error("Command {CommandName} is already registered in the assembly name map", command);
             return false;
         }
 
+        Interlocked.Increment(ref this.changeCount);
         return true;
     }
 
@@ -160,6 +180,7 @@ internal sealed unsafe class CommandManager : IInternalDisposableService, IComma
             return false;
         }
 
+        Interlocked.Increment(ref this.changeCount);
         this.CommandAdded?.InvokeSafely(this, new CommandEventArgs
         {
             Command = command,
@@ -178,6 +199,7 @@ internal sealed unsafe class CommandManager : IInternalDisposableService, IComma
         }
 
         var removed = this.commandMap.Remove(command, out var info);
+        Interlocked.Increment(ref this.changeCount);
         if (removed)
         {
             this.CommandRemoved?.InvokeSafely(this, new CommandEventArgs
@@ -224,6 +246,14 @@ internal sealed unsafe class CommandManager : IInternalDisposableService, IComma
         this.tryInvokeDebugCommandHook?.Dispose();
     }
 
+    /// <summary>
+    /// Checks the address of the command hook.
+    /// </summary>
+    /// <param name="targets">The checks.</param>
+    /// <returns>ShellCommands.TryInvokeDebugCommand, or 0 if left out.</returns>
+    internal static nint FindHookTarget(HookTargets targets)
+        => targets.Function("ShellCommands.TryInvokeDebugCommand", "輸入 / 指令", (nint)ShellCommands.MemberFunctionPointers.TryInvokeDebugCommand);
+
     private bool ConsoleOnInvoke(string arg)
     {
         return arg.StartsWith('/') && this.ProcessCommand(arg);
@@ -234,7 +264,15 @@ internal sealed unsafe class CommandManager : IInternalDisposableService, IComma
         var result = this.tryInvokeDebugCommandHook!.OriginalDisposeSafe(self, command, uiModule);
         if (result != -1) return result;
 
-        return this.ProcessCommand(command->ToString()) ? 0 : result;
+        try
+        {
+            return this.ProcessCommand(command->ToString()) ? 0 : result;
+        }
+        catch (Exception ex)
+        {
+            DebugCommandFault.Report(ex);
+            return result;
+        }
     }
 
     /// <inheritdoc />

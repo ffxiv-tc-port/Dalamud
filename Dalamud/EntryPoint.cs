@@ -16,6 +16,7 @@ using Dalamud.Plugin.Internal;
 using Dalamud.Storage;
 using Dalamud.Support;
 using Dalamud.Utility;
+using Dalamud.Utility.Internal;
 using Newtonsoft.Json;
 using Serilog;
 using Serilog.Core;
@@ -34,6 +35,15 @@ public sealed class EntryPoint
     /// Log level switch for runtime log level change.
     /// </summary>
     public static readonly LoggingLevelSwitch LogLevelSwitch = new(LogEventLevel.Verbose);
+
+    /// <summary>
+    /// Whether log retention has already run in this process.
+    /// <see cref="InitLogging"/> is called more than once per session (once synchronously, again
+    /// once the configuration has been read, and again whenever the user toggles synchronous
+    /// logging), but the previous session's logs must only be archived once - otherwise every
+    /// re-init would spawn another archive holding a few seconds of the *current* session.
+    /// </summary>
+    private static int retentionApplied;
 
     /// <summary>
     /// A delegate used during initialization of the CLR from Dalamud.Boot.
@@ -103,22 +113,33 @@ public sealed class EntryPoint
         behaviour = new ReleaseRetentionBehaviour();
 #endif
 
-        behaviour.Apply(logPath, oldPath);
+        if (Interlocked.Exchange(ref retentionApplied, 1) == 0)
+            behaviour.Apply(logPath, oldPath);
 
         var config = new LoggerConfiguration()
                      .WriteTo.Sink(SerilogEventSink.Instance)
                      .MinimumLevel.ControlledBy(LogLevelSwitch);
 
-        const long maxLogSize = 100 * 1024 * 1024; // 100MB
+        // rollOnFileSizeLimit is what makes fileSizeLimitBytes a *rollover* point rather than a
+        // hard stop: without it Serilog silently stops writing once the limit is reached - no
+        // rollover, no exception, no warning - and everything logged from then until the game exits
+        // is lost. retainedFileCountLimit then bounds how much of the running session stays on disk.
+        // See Dalamud.Logging.Retention.RetentionBehaviour for the full disk budget.
         if (logSynchronously)
         {
-            config = config.WriteTo.File(logPath.FullName, fileSizeLimitBytes: maxLogSize);
+            config = config.WriteTo.File(
+                logPath.FullName,
+                fileSizeLimitBytes: RetentionBehaviour.MaxLogSizeBytes,
+                rollOnFileSizeLimit: true,
+                retainedFileCountLimit: RetentionBehaviour.RetainedLiveFileCountLimit);
         }
         else
         {
             config = config.WriteTo.Async(a => a.File(
                                               logPath.FullName,
-                                              fileSizeLimitBytes: maxLogSize,
+                                              fileSizeLimitBytes: RetentionBehaviour.MaxLogSizeBytes,
+                                              rollOnFileSizeLimit: true,
+                                              retainedFileCountLimit: RetentionBehaviour.RetainedLiveFileCountLimit,
                                               buffered: false,
                                               flushToDiskInterval: TimeSpan.FromSeconds(1)));
         }
@@ -167,6 +188,9 @@ public sealed class EntryPoint
 
         var unloadFailed = false;
 
+        // Set when this session ends at once while the game keeps running; see the finally block.
+        string? inactiveReason = null;
+
         try
         {
             if (info.DelayInitializeMs > 0)
@@ -190,11 +214,28 @@ public sealed class EntryPoint
             if (info.Platform != OSPlatform.Windows)
                 InitSymbolHandler(info);
 
+            // Before anything scans or hooks the game. Declining releases the game's main thread and ends this
+            // session without providing a single service.
+            if (!GameVersionGate.Check(info, StartupDialog.AskYesNoDefaultNo))
+            {
+                Log.Information("This is Dalamud - Core: {GitHash}, inactive this session", Util.GetScmVersion());
+                inactiveReason = "game version not confirmed";
+                Windows.Win32.PInvoke.SetEvent(new HANDLE(mainThreadContinueEvent));
+                return;
+            }
+
             var dalamud = new Dalamud(info, fs, configuration, mainThreadContinueEvent);
             Log.Information("This is Dalamud - Core: {GitHash}, CS: {CsGitHash} [{CsVersion}]",
                             Util.GetScmVersion(),
                             Util.GetGitHashClientStructs(),
                             FFXIVClientStructs.ThisAssembly.Git.Commits);
+
+            // Nothing was hooked or loaded, so nothing will ever ask to unload.
+            if (!dalamud.ServicesStarted)
+            {
+                inactiveReason = "core address check failed";
+                return;
+            }
 
             dalamud.WaitForUnload();
 
@@ -224,6 +265,10 @@ public sealed class EntryPoint
                     AppDomain.CurrentDomain.UnhandledException -= OnUnhandledExceptionStallDebug;
                     break;
             }
+
+            // A session census reads "Session has ended." as the game closing; here the game goes on, unlogged.
+            if (inactiveReason != null)
+                Log.Information("Session inactive ({Reason:l}): no services or plugins ran; the game keeps running and nothing more is logged", inactiveReason);
 
             Log.Information("Session has ended.");
             Log.CloseAndFlush();

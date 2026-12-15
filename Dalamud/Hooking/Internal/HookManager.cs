@@ -9,6 +9,8 @@ using Dalamud.Utility;
 
 using Iced.Intel;
 
+using Serilog.Events;
+
 namespace Dalamud.Hooking.Internal;
 
 /// <summary>
@@ -70,7 +72,9 @@ internal class HookManager : IInternalDisposableService
     /// <returns>A new Unhooker instance.</returns>
     public static Unhooker RegisterUnhooker(IntPtr address, int minBytes, int maxBytes)
     {
-        Log.Verbose($"Registering hook at {Util.DescribeAddress(address)} (minBytes=0x{minBytes:X}, maxBytes=0x{maxBytes:X})");
+        // DescribeAddress re-enumerates every process module after any DLL load or unload; only pay that when it is logged.
+        if (Log.IsEnabled(LogEventLevel.Verbose))
+            Log.Verbose($"Registering hook at {Util.DescribeAddress(address)} (minBytes=0x{minBytes:X}, maxBytes=0x{maxBytes:X})");
         return Unhookers.GetOrAdd(address, _ => new Unhooker(address, minBytes, maxBytes));
     }
 

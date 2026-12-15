@@ -4,6 +4,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Reflection;
 using System.Runtime.Loader;
 using System.Threading.Tasks;
@@ -20,6 +21,7 @@ using Dalamud.Interface.Internal.Windows.PluginInstaller;
 using Dalamud.Interface.Internal.Windows.SelfTest;
 using Dalamud.Interface.Internal.Windows.Settings;
 using Dalamud.IoC.Internal;
+using Dalamud.Networking.Http;
 using Dalamud.Plugin.Internal;
 using Dalamud.Plugin.Internal.AutoUpdate;
 using Dalamud.Plugin.Internal.Types;
@@ -41,6 +43,8 @@ internal sealed class DalamudPluginInterface : IDalamudPluginInterface, IDisposa
     private readonly LocalPlugin plugin;
     private readonly PluginConfigurations configs;
     private readonly UiBuilder uiBuilder;
+
+    private DataCachePluginId? dataCachePluginId;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DalamudPluginInterface"/> class.
@@ -154,7 +158,7 @@ internal sealed class DalamudPluginInterface : IDalamudPluginInterface, IDisposa
 
     /// <inheritdoc/>
     public IEnumerable<IExposedPlugin> InstalledPlugins =>
-        Service<PluginManager>.Get().InstalledPlugins.Select(p => new ExposedPlugin(p));
+        Service<PluginManager>.Get().ExposedInstalledPlugins;
 
     /// <summary>
     /// Gets the <see cref="UiBuilder"/> internal implementation.
@@ -232,19 +236,19 @@ internal sealed class DalamudPluginInterface : IDalamudPluginInterface, IDisposa
 
     /// <inheritdoc/>
     public T GetOrCreateData<T>(string tag, Func<T> dataGenerator) where T : class
-        => Service<DataShare>.Get().GetOrCreateData(tag, dataGenerator);
+        => Service<DataShare>.Get().GetOrCreateData(tag, this.GetDataCachePluginId(), dataGenerator);
 
     /// <inheritdoc/>
     public void RelinquishData(string tag)
-        => Service<DataShare>.Get().RelinquishData(tag);
+        => Service<DataShare>.Get().RelinquishData(tag, this.GetDataCachePluginId());
 
     /// <inheritdoc/>
     public bool TryGetData<T>(string tag, [NotNullWhen(true)] out T? data) where T : class
-        => Service<DataShare>.Get().TryGetData(tag, out data);
+        => Service<DataShare>.Get().TryGetData(tag, this.GetDataCachePluginId(), out data);
 
     /// <inheritdoc/>
     public T? GetData<T>(string tag) where T : class
-        => Service<DataShare>.Get().GetData<T>(tag);
+        => Service<DataShare>.Get().GetData<T>(tag, this.GetDataCachePluginId());
 
     /// <inheritdoc/>
     public ICallGateProvider<TRet> GetIpcProvider<TRet>(string name)
@@ -345,9 +349,9 @@ internal sealed class DalamudPluginInterface : IDalamudPluginInterface, IDisposa
         {
             if (type.IsAssignableTo(typeof(IPluginConfiguration)))
             {
-                var mi = this.configs.GetType().GetMethod("LoadForType");
+                var mi = this.configs.GetType().GetMethod(nameof(PluginConfigurations.LoadForTypeWithBackup), BindingFlags.Instance | BindingFlags.NonPublic);
                 var fn = mi.MakeGenericMethod(type);
-                return (IPluginConfiguration)fn.Invoke(this.configs, new object[] { this.plugin.InternalName });
+                return (IPluginConfiguration)fn.Invoke(this.configs, new object[] { this.plugin.InternalName, this.plugin.EffectiveWorkingPluginId });
             }
         }
 
@@ -360,6 +364,14 @@ internal sealed class DalamudPluginInterface : IDalamudPluginInterface, IDisposa
 
     /// <inheritdoc/>
     public string GetPluginLocDirectory() => this.configs.GetDirectory(Path.Combine(this.plugin.InternalName, "loc"));
+
+    #endregion
+
+    #region Networking
+
+    /// <inheritdoc/>
+    public HttpClient CreateGitHubHttpClient()
+        => Service<HappyHttpClient>.Get().CreateGitHubAuthenticatedClient();
 
     #endregion
 
@@ -472,5 +484,15 @@ internal sealed class DalamudPluginInterface : IDalamudPluginInterface, IDisposa
     private object[] GetPublicIocScopes(IEnumerable<object> scopedObjects)
     {
         return scopedObjects.Append(this).ToArray();
+    }
+
+    // Reused while the ID is unchanged so per-frame data share callers do not allocate.
+    private DataCachePluginId GetDataCachePluginId()
+    {
+        var current = this.dataCachePluginId;
+        if (current is not null && current.InternalName == this.plugin.InternalName && current.EffectiveWorkingId == this.plugin.EffectiveWorkingPluginId)
+            return current;
+
+        return this.dataCachePluginId = new(this.plugin.InternalName, this.plugin.EffectiveWorkingPluginId);
     }
 }

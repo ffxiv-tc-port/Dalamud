@@ -7,6 +7,7 @@ using Dalamud.IoC;
 using Dalamud.IoC.Internal;
 using Dalamud.Plugin.Services;
 using Dalamud.Utility;
+using Dalamud.Utility.Internal;
 
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Component.GUI;
@@ -31,6 +32,8 @@ internal sealed class NamePlateGui : IInternalDisposableService, INamePlateGui
     /// </summary>
     internal static readonly nint EmptyStringPointer = CreateEmptyStringPointer();
 
+    private static readonly DetourFault UpdateFault = new("NamePlateGui.OnRequestedUpdate", "更新名牌（插件修改名牌）");
+
     [ServiceManager.ServiceDependency]
     private readonly GameGui gameGui = Service<GameGui>.Get();
 
@@ -39,7 +42,8 @@ internal sealed class NamePlateGui : IInternalDisposableService, INamePlateGui
 
     private readonly NamePlateGuiAddressResolver address;
 
-    private readonly Hook<AtkUnitBase.Delegates.OnRequestedUpdate> onRequestedUpdateHook;
+    // Null when the address is missing or misplaced: the name plate events then never fire.
+    private readonly Hook<AtkUnitBase.Delegates.OnRequestedUpdate>? onRequestedUpdateHook;
 
     private NamePlateUpdateContext? context;
 
@@ -51,10 +55,13 @@ internal sealed class NamePlateGui : IInternalDisposableService, INamePlateGui
         this.address = new NamePlateGuiAddressResolver();
         this.address.Setup(sigScanner);
 
-        this.onRequestedUpdateHook = Hook<AtkUnitBase.Delegates.OnRequestedUpdate>.FromAddress(
-            this.address.OnRequestedUpdate,
-            this.OnRequestedUpdateDetour);
-        this.onRequestedUpdateHook.Enable();
+        var targets = HookTargets.For(nameof(NamePlateGui), sigScanner);
+        var onRequestedUpdate = FindHookTarget(targets, this.address);
+        this.onRequestedUpdateHook = onRequestedUpdate != 0
+                                         ? Hook<AtkUnitBase.Delegates.OnRequestedUpdate>.FromAddress(onRequestedUpdate, this.OnRequestedUpdateDetour)
+                                         : null;
+        targets.ReportDisabled();
+        this.onRequestedUpdateHook?.Enable();
     }
 
     /// <inheritdoc/>
@@ -73,18 +80,47 @@ internal sealed class NamePlateGui : IInternalDisposableService, INamePlateGui
     public unsafe void RequestRedraw()
     {
         var addon = (AddonNamePlate*)(nint)this.gameGui.GetAddonByName("NamePlate");
-        if (addon != null)
-        {
-            addon->DoFullUpdate = 1;
-            AtkStage.Instance()->GetNumberArrayData(NumberArrayType.NamePlate)->SetValue(NumberArrayFullUpdateIndex, 1);
-        }
+        if (addon == null)
+            return;
+
+        // AtkStage.Instance() resolves a [StaticAddress(..., isPointer: true)] slot that is null until
+        // the stage has been created, and the array getters may return null in their own right.
+        // Dereferencing any link of that chain raises an AccessViolationException, which try/catch
+        // cannot catch. Resolve the whole chain up front and only write once every link is known good,
+        // so a missing array cannot leave DoFullUpdate half-applied.
+        var stage = AtkStage.Instance();
+        if (stage == null)
+            return;
+
+        // GetNumberArrayData(NumberArrayType) is just GetNumberArrayData()[(int)type], i.e. it
+        // dereferences the table pointer before indexing it; splitting the two steps costs nothing
+        // and removes that unverified dereference.
+        var numberArrays = stage->GetNumberArrayData();
+        if (numberArrays == null)
+            return;
+
+        var numberData = numberArrays[(int)NumberArrayType.NamePlate];
+        if (numberData == null)
+            return;
+
+        addon->DoFullUpdate = 1;
+        numberData->SetValue(NumberArrayFullUpdateIndex, 1);
     }
 
     /// <inheritdoc/>
     void IInternalDisposableService.DisposeService()
     {
-        this.onRequestedUpdateHook.Dispose();
+        this.onRequestedUpdateHook?.Dispose();
     }
+
+    /// <summary>
+    /// Checks the address of the name plate hook.
+    /// </summary>
+    /// <param name="targets">The checks.</param>
+    /// <param name="address">The resolved signatures.</param>
+    /// <returns>AddonNamePlate's OnRequestedUpdate, or 0 if left out.</returns>
+    internal static nint FindHookTarget(HookTargets targets, NamePlateGuiAddressResolver address)
+        => targets.Function("OnRequestedUpdate", "名牌事件（插件修改名牌）", address.OnRequestedUpdate, HookTargets.SignatureNotFound);
 
     /// <summary>
     /// Strips the surrounding quotes from a free company tag. If the quotes are not present in the expected location,
@@ -179,7 +215,7 @@ internal sealed class NamePlateGui : IInternalDisposableService, INamePlateGui
                 try
                 {
                     calledOriginal = true;
-                    this.onRequestedUpdateHook.Original.Invoke(addon, numberArrayData, stringArrayData);
+                    this.onRequestedUpdateHook!.Original.Invoke(addon, numberArrayData, stringArrayData);
                 }
                 catch (Exception e)
                 {
@@ -210,7 +246,7 @@ internal sealed class NamePlateGui : IInternalDisposableService, INamePlateGui
                     try
                     {
                         calledOriginal = true;
-                        this.onRequestedUpdateHook.Original.Invoke(addon, numberArrayData, stringArrayData);
+                        this.onRequestedUpdateHook!.Original.Invoke(addon, numberArrayData, stringArrayData);
                     }
                     catch (Exception e)
                     {
@@ -230,7 +266,7 @@ internal sealed class NamePlateGui : IInternalDisposableService, INamePlateGui
                     try
                     {
                         calledOriginal = true;
-                        this.onRequestedUpdateHook.Original.Invoke(addon, numberArrayData, stringArrayData);
+                        this.onRequestedUpdateHook!.Original.Invoke(addon, numberArrayData, stringArrayData);
                     }
                     catch (Exception e)
                     {
@@ -242,13 +278,18 @@ internal sealed class NamePlateGui : IInternalDisposableService, INamePlateGui
                 }
             }
         }
+        catch (Exception ex)
+        {
+            // Escaping into the game would crash it; the finally block still calls Original if nothing did yet.
+            UpdateFault.Report(ex);
+        }
         finally
         {
             if (!calledOriginal)
             {
                 try
                 {
-                    this.onRequestedUpdateHook.Original.Invoke(addon, numberArrayData, stringArrayData);
+                    this.onRequestedUpdateHook!.Original.Invoke(addon, numberArrayData, stringArrayData);
                 }
                 catch (Exception e)
                 {

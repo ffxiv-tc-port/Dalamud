@@ -86,16 +86,15 @@ internal static unsafe class ReShadePeeler
 
     private static bool BelongsInReShadeDll(nint ptr)
     {
-        foreach (ProcessModule processModule in Process.GetCurrentProcess().Modules)
+        // Ask for the owner of the address instead of enumerating every module, which takes 100 ms or more in the game.
+        // This takes a reference: without it the module may unload while it is being read, and that cannot be caught.
+        // A module list, cached or fresh, has that same problem.
+        HMODULE module;
+        if (!GetModuleHandleExW(GET.GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (ushort*)ptr, &module))
+            return false;
+
+        try
         {
-            if (ptr < processModule.BaseAddress)
-                continue;
-
-            var dosh = (IMAGE_DOS_HEADER*)processModule.BaseAddress;
-            var nth = (IMAGE_NT_HEADERS64*)(processModule.BaseAddress + dosh->e_lfanew);
-            if (ptr >= processModule.BaseAddress + nth->OptionalHeader.SizeOfImage)
-                continue;
-
             fixed (byte* pfn0 = "CreateDXGIFactory"u8)
             fixed (byte* pfn1 = "D2D1CreateDevice"u8)
             fixed (byte* pfn2 = "D3D10CreateDevice"u8)
@@ -104,34 +103,37 @@ internal static unsafe class ReShadePeeler
             fixed (byte* pfn5 = "glBegin"u8)
             fixed (byte* pfn6 = "vkCreateDevice"u8)
             {
-                if (GetProcAddress((HMODULE)dosh, (sbyte*)pfn0) == 0)
-                    continue;
-                if (GetProcAddress((HMODULE)dosh, (sbyte*)pfn1) == 0)
-                    continue;
-                if (GetProcAddress((HMODULE)dosh, (sbyte*)pfn2) == 0)
-                    continue;
-                if (GetProcAddress((HMODULE)dosh, (sbyte*)pfn3) == 0)
-                    continue;
-                if (GetProcAddress((HMODULE)dosh, (sbyte*)pfn4) == 0)
-                    continue;
-                if (GetProcAddress((HMODULE)dosh, (sbyte*)pfn5) == 0)
-                    continue;
-                if (GetProcAddress((HMODULE)dosh, (sbyte*)pfn6) == 0)
-                    continue;
+                if (GetProcAddress(module, (sbyte*)pfn0) == 0)
+                    return false;
+                if (GetProcAddress(module, (sbyte*)pfn1) == 0)
+                    return false;
+                if (GetProcAddress(module, (sbyte*)pfn2) == 0)
+                    return false;
+                if (GetProcAddress(module, (sbyte*)pfn3) == 0)
+                    return false;
+                if (GetProcAddress(module, (sbyte*)pfn4) == 0)
+                    return false;
+                if (GetProcAddress(module, (sbyte*)pfn5) == 0)
+                    return false;
+                if (GetProcAddress(module, (sbyte*)pfn6) == 0)
+                    return false;
             }
 
-            var fileInfo = FileVersionInfo.GetVersionInfo(processModule.FileName);
+            // Same limit as ProcessModule.FileName.
+            var path = new char[short.MaxValue];
+            uint length;
+            fixed (char* pPath = path)
+                length = GetModuleFileNameW(module, (ushort*)pPath, (uint)path.Length);
+            if (length == 0)
+                return false;
 
-            if (fileInfo.FileDescription == null)
-                continue;
-
-            if (!fileInfo.FileDescription.Contains("GShade") && !fileInfo.FileDescription.Contains("ReShade"))
-                continue;
-
-            return true;
+            var description = FileVersionInfo.GetVersionInfo(new(path, 0, (int)length)).FileDescription;
+            return description != null && (description.Contains("GShade") || description.Contains("ReShade"));
         }
-
-        return false;
+        finally
+        {
+            FreeLibrary(module);
+        }
     }
 
     private static bool IsReShadedComObject<T>(T* obj)

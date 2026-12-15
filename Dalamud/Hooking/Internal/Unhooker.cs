@@ -1,6 +1,8 @@
 ﻿using Dalamud.Memory;
 using Dalamud.Utility;
 
+using Serilog.Events;
+
 namespace Dalamud.Hooking.Internal;
 
 /// <summary>
@@ -64,7 +66,9 @@ public class Unhooker
         var len = this.trimmed ? this.originalBytes.Length : int.Max(this.GetNaiveHookLength(), this.minBytes);
         if (len > 0)
         {
-            HookManager.Log.Verbose($"Reverting hook at {Util.DescribeAddress(this.address)} ({len} bytes, trimmed={this.trimmed})");
+            // Same module-enumeration cost as in RegisterUnhooker; skip the description when Verbose is off.
+            if (HookManager.Log.IsEnabled(LogEventLevel.Verbose))
+                HookManager.Log.Verbose($"Reverting hook at {Util.DescribeAddress(this.address)} ({len} bytes, trimmed={this.trimmed})");
             MemoryHelper.ChangePermission(this.address, len, MemoryProtection.ExecuteReadWrite, out var oldPermissions);
             MemoryHelper.WriteRaw(this.address, this.originalBytes[..len]);
             MemoryHelper.ChangePermission(this.address, len, oldPermissions);

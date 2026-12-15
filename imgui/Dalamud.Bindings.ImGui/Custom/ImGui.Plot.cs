@@ -251,18 +251,51 @@ public static unsafe partial class ImGui
     [UnmanagedCallersOnly]
     internal static float GetFloatRefContextStatic(void* data, int index)
     {
-        ref var pt = ref PointerTuple.From<GetFloatRefContextDelegate<object>, object>(data);
-        return pt.Item1.Invoke(ref pt.Item2, index);
+        Delegate? callback = null;
+        try
+        {
+            ref var pt = ref PointerTuple.From<GetFloatRefContextDelegate<object>, object>(data);
+            callback = pt.Item1;
+            return pt.Item1.Invoke(ref pt.Item2, index);
+        }
+        catch (Exception ex)
+        {
+            ReportCallbackException(ex, callback);
+            return 0f;
+        }
     }
 
     [UnmanagedCallersOnly]
     internal static float GetFloatInContextStatic(void* data, int index)
     {
-        ref var pt = ref PointerTuple.From<GetFloatInContextDelegate<object>, object>(data);
-        return pt.Item1.Invoke(pt.Item2, index);
+        Delegate? callback = null;
+        try
+        {
+            ref var pt = ref PointerTuple.From<GetFloatInContextDelegate<object>, object>(data);
+            callback = pt.Item1;
+            return pt.Item1.Invoke(pt.Item2, index);
+        }
+        catch (Exception ex)
+        {
+            ReportCallbackException(ex, callback);
+            return 0f;
+        }
     }
 
     [UnmanagedCallersOnly]
-    internal static float GetFloatStatic(void* data, int index) =>
-        PointerTuple.From<GetFloatDelegate>(data).Item1.Invoke(index);
+    internal static float GetFloatStatic(void* data, int index)
+    {
+        Delegate? callback = null;
+        try
+        {
+            ref var pt = ref PointerTuple.From<GetFloatDelegate>(data);
+            callback = pt.Item1;
+            return pt.Item1.Invoke(index);
+        }
+        catch (Exception ex)
+        {
+            ReportCallbackException(ex, callback);
+            return 0f;
+        }
+    }
 }

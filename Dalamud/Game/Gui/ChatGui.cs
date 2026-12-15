@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
@@ -15,6 +16,7 @@ using Dalamud.Memory;
 using Dalamud.Plugin.Internal.Types;
 using Dalamud.Plugin.Services;
 using Dalamud.Utility;
+using Dalamud.Utility.Internal;
 
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.System.String;
@@ -25,6 +27,8 @@ using FFXIVClientStructs.FFXIV.Component.GUI;
 using Lumina.Text;
 using Lumina.Text.Payloads;
 using Lumina.Text.ReadOnly;
+
+using Serilog.Events;
 
 using LSeStringBuilder = Lumina.Text.SeStringBuilder;
 using SeString = Dalamud.Game.Text.SeStringHandling.SeString;
@@ -40,12 +44,17 @@ internal sealed unsafe class ChatGui : IInternalDisposableService, IChatGui
 {
     private static readonly ModuleLog Log = new("ChatGui");
 
-    private readonly Queue<XivChatEntry> chatQueue = new();
+    private static readonly DetourFault PrintMessageFault = new("ChatGui.PrintMessage", "處理聊天訊息（插件攔截或修改）");
+
+    private static readonly DetourFault LinkStripFault = new("ChatGui.PrintMessage.LinkStrip", "移除聊天訊息裡的插件連結");
+
+    private readonly ConcurrentQueue<XivChatEntry> chatQueue = new();
     private readonly Dictionary<(string PluginName, uint CommandId), Action<uint, SeString>> dalamudLinkHandlers = new();
 
-    private readonly Hook<PrintMessageDelegate> printMessageHook;
-    private readonly Hook<InventoryItem.Delegates.Copy> inventoryItemCopyHook;
-    private readonly Hook<LogViewer.Delegates.HandleLinkClick> handleLinkClickHook;
+    // Null when the address is missing or misplaced (see FindHookTargets).
+    private readonly Hook<PrintMessageDelegate>? printMessageHook;
+    private readonly Hook<InventoryItem.Delegates.Copy>? inventoryItemCopyHook;
+    private readonly Hook<LogViewer.Delegates.HandleLinkClick>? handleLinkClickHook;
 
     [ServiceManager.ServiceDependency]
     private readonly DalamudConfiguration configuration = Service<DalamudConfiguration>.Get();
@@ -53,16 +62,25 @@ internal sealed unsafe class ChatGui : IInternalDisposableService, IChatGui
     private ImmutableDictionary<(string PluginName, uint CommandId), Action<uint, SeString>>? dalamudLinkHandlersCopy;
     private uint dalamudChatHandlerId = 1000;
 
-    [ServiceManager.ServiceConstructor]
-    private ChatGui()
-    {
-        this.printMessageHook = Hook<PrintMessageDelegate>.FromAddress(RaptureLogModule.Addresses.PrintMessage.Value, this.HandlePrintMessageDetour);
-        this.inventoryItemCopyHook = Hook<InventoryItem.Delegates.Copy>.FromAddress((nint)InventoryItem.StaticVirtualTablePointer->Copy, this.InventoryItemCopyDetour);
-        this.handleLinkClickHook = Hook<LogViewer.Delegates.HandleLinkClick>.FromAddress(LogViewer.Addresses.HandleLinkClick.Value, this.HandleLinkClickDetour);
+    // Framework thread only.
+    private bool queueDropLogged;
 
-        this.printMessageHook.Enable();
-        this.inventoryItemCopyHook.Enable();
-        this.handleLinkClickHook.Enable();
+    // PrintMessage detour only.
+    private bool linkStripLogged;
+
+    [ServiceManager.ServiceConstructor]
+    private ChatGui(TargetSigScanner sigScanner)
+    {
+        var targets = HookTargets.For(nameof(ChatGui), sigScanner);
+        var (printMessage, inventoryItemCopy, handleLinkClick) = FindHookTargets(targets);
+        this.printMessageHook = printMessage != 0 ? Hook<PrintMessageDelegate>.FromAddress(printMessage, this.HandlePrintMessageDetour) : null;
+        this.inventoryItemCopyHook = inventoryItemCopy != 0 ? Hook<InventoryItem.Delegates.Copy>.FromAddress(inventoryItemCopy, this.InventoryItemCopyDetour) : null;
+        this.handleLinkClickHook = handleLinkClick != 0 ? Hook<LogViewer.Delegates.HandleLinkClick>.FromAddress(handleLinkClick, this.HandleLinkClickDetour) : null;
+        targets.ReportDisabled();
+
+        this.printMessageHook?.Enable();
+        this.inventoryItemCopyHook?.Enable();
+        this.handleLinkClickHook?.Enable();
     }
 
     [UnmanagedFunctionPointer(CallingConvention.ThisCall)]
@@ -104,13 +122,19 @@ internal sealed unsafe class ChatGui : IInternalDisposableService, IChatGui
     }
 
     /// <summary>
+    /// Gets a value indicating whether lines queued with Print* reach the chat log, i.e. the PrintMessage hook is
+    /// installed and enabled.
+    /// </summary>
+    internal bool IsPrintAvailable => this.printMessageHook is { IsEnabled: true };
+
+    /// <summary>
     /// Dispose of managed and unmanaged resources.
     /// </summary>
     void IInternalDisposableService.DisposeService()
     {
-        this.printMessageHook.Dispose();
-        this.inventoryItemCopyHook.Dispose();
-        this.handleLinkClickHook.Dispose();
+        this.printMessageHook?.Dispose();
+        this.inventoryItemCopyHook?.Dispose();
+        this.handleLinkClickHook?.Dispose();
     }
 
     #region DalamudSeString
@@ -204,8 +228,21 @@ internal sealed unsafe class ChatGui : IInternalDisposableService, IChatGui
     /// </summary>
     public void UpdateQueue()
     {
-        if (this.chatQueue.Count == 0)
+        if (this.chatQueue.IsEmpty)
             return;
+
+        // Lines are printed through the hook's Original; without it they are dropped, not kept forever.
+        if (this.printMessageHook == null)
+        {
+            this.chatQueue.Clear();
+            if (!this.queueDropLogged)
+            {
+                this.queueDropLogged = true;
+                Log.Warning("Chat lines queued by Dalamud and plugins are dropped this session: the PrintMessage hook is not installed");
+            }
+
+            return;
+        }
 
         var sb = LSeStringBuilder.SharedPool.Get();
         Span<byte> namebuf = stackalloc byte[256];
@@ -249,6 +286,20 @@ internal sealed unsafe class ChatGui : IInternalDisposableService, IChatGui
         }
 
         LSeStringBuilder.SharedPool.Return(sb);
+    }
+
+    /// <summary>
+    /// Checks the addresses of this service's hooks.
+    /// </summary>
+    /// <param name="targets">The checks.</param>
+    /// <returns>PrintMessage, InventoryItem.Copy and HandleLinkClick, 0 where left out.</returns>
+    internal static (nint PrintMessage, nint InventoryItemCopy, nint HandleLinkClick) FindHookTargets(HookTargets targets)
+    {
+        var inventoryItem = targets.VirtualTable(InventoryItem.StaticVirtualTablePointer);
+        return (
+            targets.Function("PrintMessage", "聊天訊息（插件讀取、修改與印出）", RaptureLogModule.Addresses.PrintMessage.Value),
+            targets.Slot("InventoryItem.Copy", "聊天物品連結的記錄", inventoryItem, inventoryItem == null ? 0 : (nint)inventoryItem->Copy),
+            targets.Function("HandleLinkClick", "點選插件的聊天連結", LogViewer.Addresses.HandleLinkClick.Value));
     }
 
     /// <summary>
@@ -298,6 +349,24 @@ internal sealed unsafe class ChatGui : IInternalDisposableService, IChatGui
         {
             if (this.dalamudLinkHandlers.Remove((pluginName, commandId)))
                 this.dalamudLinkHandlersCopy = null;
+        }
+    }
+
+    // A click on the game's own link of the Dalamud link type goes back to the game. False whenever unsure, so the
+    // click stays with Dalamud as before; a Dalamud link never reaches the game's handler.
+    private static bool IsGameEventTutorialLink(byte* payload)
+    {
+        try
+        {
+            if (!DalamudLinkStripper.IsGameEventTutorialLink(MemoryMarshal.CreateReadOnlySpanFromNullTerminated(payload)))
+                return false;
+
+            Log.Debug("Game EventTutorial link clicked; passed to the game");
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
         }
     }
 
@@ -353,7 +422,7 @@ internal sealed unsafe class ChatGui : IInternalDisposableService, IChatGui
 
     private void InventoryItemCopyDetour(InventoryItem* thisPtr, InventoryItem* otherPtr)
     {
-        this.inventoryItemCopyHook.Original(thisPtr, otherPtr);
+        this.inventoryItemCopyHook!.Original(thisPtr, otherPtr);
 
         try
         {
@@ -368,9 +437,13 @@ internal sealed unsafe class ChatGui : IInternalDisposableService, IChatGui
         }
     }
 
+    // Original is called at most once, outside every try block: never when a handler took the message, otherwise
+    // exactly once, also when Dalamud's own handling fails (the message is then printed as the game passed it).
     private uint HandlePrintMessageDetour(RaptureLogModule* manager, XivChatType chatType, Utf8String* sender, Utf8String* message, int timestamp, byte silent)
     {
-        var messageId = 0u;
+        var isHandled = false;
+        SeString? unhandledSender = null;
+        SeString? unhandledMessage = null;
 
         try
         {
@@ -381,8 +454,6 @@ internal sealed unsafe class ChatGui : IInternalDisposableService, IChatGui
             var terminatedMessage = parsedMessage.EncodeWithNullTerminator();
 
             // Call events
-            var isHandled = false;
-
             foreach (var action in Delegate.EnumerateInvocationList(this.CheckMessageHandled))
             {
                 try
@@ -410,18 +481,23 @@ internal sealed unsafe class ChatGui : IInternalDisposableService, IChatGui
                 }
             }
 
-            var possiblyModifiedSenderData = parsedSender.EncodeWithNullTerminator();
-            var possiblyModifiedMessageData = parsedMessage.EncodeWithNullTerminator();
+            // Unchanged bytes reuse the first encoding (the comparisons below then see equal data); only a side that
+            // differs is encoded again. Payloads are encoded in the same order either way.
+            var possiblyModifiedSenderData = SeString.EncodesTo(parsedSender, terminatedSender) ? terminatedSender : parsedSender.EncodeWithNullTerminator();
+            var possiblyModifiedMessageData = SeString.EncodesTo(parsedMessage, terminatedMessage) ? terminatedMessage : parsedMessage.EncodeWithNullTerminator();
 
+            // The Verbose lines are built only when written: a plugin may modify every message.
             if (!terminatedSender.SequenceEqual(possiblyModifiedSenderData))
             {
-                Log.Verbose($"HandlePrintMessageDetour Sender modified: {new ReadOnlySeStringSpan(terminatedSender).ToMacroString()} -> {new ReadOnlySeStringSpan(possiblyModifiedSenderData).ToMacroString()}");
+                if (Log.IsEnabled(LogEventLevel.Verbose))
+                    Log.Verbose($"HandlePrintMessageDetour Sender modified: {new ReadOnlySeStringSpan(terminatedSender).ToMacroString()} -> {new ReadOnlySeStringSpan(possiblyModifiedSenderData).ToMacroString()}");
                 sender->SetString(possiblyModifiedSenderData);
             }
 
             if (!terminatedMessage.SequenceEqual(possiblyModifiedMessageData))
             {
-                Log.Verbose($"HandlePrintMessageDetour Message modified: {new ReadOnlySeStringSpan(terminatedMessage).ToMacroString()} -> {new ReadOnlySeStringSpan(possiblyModifiedMessageData).ToMacroString()}");
+                if (Log.IsEnabled(LogEventLevel.Verbose))
+                    Log.Verbose($"HandlePrintMessageDetour Message modified: {new ReadOnlySeStringSpan(terminatedMessage).ToMacroString()} -> {new ReadOnlySeStringSpan(possiblyModifiedMessageData).ToMacroString()}");
                 message->SetString(possiblyModifiedMessageData);
             }
 
@@ -429,29 +505,93 @@ internal sealed unsafe class ChatGui : IInternalDisposableService, IChatGui
             if (isHandled)
             {
                 foreach (var d in Delegate.EnumerateInvocationList(this.ChatMessageHandled))
-                    d(chatType, timestamp, parsedSender, parsedMessage);
+                {
+                    try
+                    {
+                        d(chatType, timestamp, parsedSender, parsedMessage);
+                    }
+                    catch (Exception e)
+                    {
+                        Log.Error(e, "Could not invoke registered OnMessageHandledDelegate for {Name}", d.Method);
+                    }
+                }
             }
             else
             {
-                messageId = this.printMessageHook.Original(manager, chatType, sender, message, timestamp, silent);
-                foreach (var d in Delegate.EnumerateInvocationList(this.ChatMessageUnhandled))
-                    d(chatType, timestamp, parsedSender, parsedMessage);
+                unhandledSender = parsedSender;
+                unhandledMessage = parsedMessage;
             }
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "Exception on OnChatMessage hook.");
-            messageId = this.printMessageHook.Original(manager, chatType, sender, message, timestamp, silent);
+            PrintMessageFault.Report(ex);
+            isHandled = false;
+            unhandledSender = null;
+        }
+
+        if (isHandled)
+            return 0;
+
+        if (this.handleLinkClickHook == null && !this.TryStripDalamudLinks(sender, message))
+            return 0;
+
+        var messageId = this.printMessageHook!.Original(manager, chatType, sender, message, timestamp, silent);
+
+        if (unhandledSender != null && unhandledMessage != null)
+        {
+            foreach (var d in Delegate.EnumerateInvocationList(this.ChatMessageUnhandled))
+            {
+                try
+                {
+                    d(chatType, timestamp, unhandledSender, unhandledMessage);
+                }
+                catch (Exception e)
+                {
+                    Log.Error(e, "Could not invoke registered OnMessageUnhandledDelegate for {Name}", d.Method);
+                }
+            }
         }
 
         return messageId;
     }
 
+    // Without the HandleLinkClick hook a click on a Dalamud link would reach the game's own handler, so the line loses
+    // its links (not their text) before the game stores it. Plugins still saw it whole. False when the links could not
+    // be removed: the line is then not printed.
+    private bool TryStripDalamudLinks(Utf8String* sender, Utf8String* message)
+    {
+        try
+        {
+            var strippedSender = sender == null ? null : DalamudLinkStripper.Strip(sender->AsSpan());
+            var strippedMessage = message == null ? null : DalamudLinkStripper.Strip(message->AsSpan());
+            if (strippedSender == null && strippedMessage == null)
+                return true;
+
+            if (!this.linkStripLogged)
+            {
+                this.linkStripLogged = true;
+                Log.Warning("Dalamud chat links are removed from lines printed to the game's chat log this session: the HandleLinkClick hook is not installed");
+            }
+
+            if (strippedSender != null)
+                sender->SetString(strippedSender);
+            if (strippedMessage != null)
+                message->SetString(strippedMessage);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            LinkStripFault.Report(ex);
+            return false;
+        }
+    }
+
     private void HandleLinkClickDetour(LogViewer* thisPtr, LinkData* linkData)
     {
-        if (linkData == null || linkData->Payload == null || (Payload.EmbeddedInfoType)(linkData->LinkType + 1) != Payload.EmbeddedInfoType.DalamudLink)
+        if (linkData == null || linkData->Payload == null || (Payload.EmbeddedInfoType)(linkData->LinkType + 1) != Payload.EmbeddedInfoType.DalamudLink ||
+            IsGameEventTutorialLink(linkData->Payload))
         {
-            this.handleLinkClickHook.Original(thisPtr, linkData);
+            this.handleLinkClickHook!.Original(thisPtr, linkData);
             return;
         }
 
@@ -516,6 +656,7 @@ internal class ChatGuiPluginScoped : IInternalDisposableService, IChatGui
     private readonly ChatGui chatGuiService = Service<ChatGui>.Get();
 
     private readonly LocalPlugin plugin;
+    private readonly PluginAllocationMeter allocationMeter;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ChatGuiPluginScoped"/> class.
@@ -524,6 +665,7 @@ internal class ChatGuiPluginScoped : IInternalDisposableService, IChatGui
     internal ChatGuiPluginScoped(LocalPlugin plugin)
     {
         this.plugin = plugin;
+        this.allocationMeter = new PluginAllocationMeter(plugin.InternalName, PluginAllocationMeter.Chat);
         this.chatGuiService.ChatMessage += this.OnMessageForward;
         this.chatGuiService.CheckMessageHandled += this.OnCheckMessageForward;
         this.chatGuiService.ChatMessageHandled += this.OnMessageHandledForward;
@@ -563,6 +705,7 @@ internal class ChatGuiPluginScoped : IInternalDisposableService, IChatGui
         this.CheckMessageHandled = null;
         this.ChatMessageHandled = null;
         this.ChatMessageUnhandled = null;
+        this.allocationMeter.Retire();
     }
 
     /// <inheritdoc/>
@@ -605,15 +748,72 @@ internal class ChatGuiPluginScoped : IInternalDisposableService, IChatGui
     public void PrintError(ReadOnlySpan<byte> message, string? messageTag = null, ushort? tagColor = null)
         => this.chatGuiService.PrintError(message, messageTag, tagColor);
 
+    // Measured with try/finally: exceptions still reach ChatGui's own handling unchanged.
     private void OnMessageForward(XivChatType type, int timestamp, ref SeString sender, ref SeString message, ref bool isHandled)
-        => this.ChatMessage?.Invoke(type, timestamp, ref sender, ref message, ref isHandled);
+    {
+        var handlers = this.ChatMessage;
+        if (handlers == null)
+            return;
+
+        var allocatedBefore = PluginAllocationMeter.Begin();
+        try
+        {
+            handlers.Invoke(type, timestamp, ref sender, ref message, ref isHandled);
+        }
+        finally
+        {
+            this.allocationMeter.End(allocatedBefore);
+        }
+    }
 
     private void OnCheckMessageForward(XivChatType type, int timestamp, ref SeString sender, ref SeString message, ref bool isHandled)
-        => this.CheckMessageHandled?.Invoke(type, timestamp, ref sender, ref message, ref isHandled);
+    {
+        var handlers = this.CheckMessageHandled;
+        if (handlers == null)
+            return;
+
+        var allocatedBefore = PluginAllocationMeter.Begin();
+        try
+        {
+            handlers.Invoke(type, timestamp, ref sender, ref message, ref isHandled);
+        }
+        finally
+        {
+            this.allocationMeter.End(allocatedBefore);
+        }
+    }
 
     private void OnMessageHandledForward(XivChatType type, int timestamp, SeString sender, SeString message)
-        => this.ChatMessageHandled?.Invoke(type, timestamp, sender, message);
+    {
+        var handlers = this.ChatMessageHandled;
+        if (handlers == null)
+            return;
+
+        var allocatedBefore = PluginAllocationMeter.Begin();
+        try
+        {
+            handlers.Invoke(type, timestamp, sender, message);
+        }
+        finally
+        {
+            this.allocationMeter.End(allocatedBefore);
+        }
+    }
 
     private void OnMessageUnhandledForward(XivChatType type, int timestamp, SeString sender, SeString message)
-        => this.ChatMessageUnhandled?.Invoke(type, timestamp, sender, message);
+    {
+        var handlers = this.ChatMessageUnhandled;
+        if (handlers == null)
+            return;
+
+        var allocatedBefore = PluginAllocationMeter.Begin();
+        try
+        {
+            handlers.Invoke(type, timestamp, sender, message);
+        }
+        finally
+        {
+            this.allocationMeter.End(allocatedBefore);
+        }
+    }
 }
