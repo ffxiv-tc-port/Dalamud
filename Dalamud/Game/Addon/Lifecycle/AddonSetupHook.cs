@@ -1,5 +1,7 @@
 using System.Runtime.InteropServices;
 
+using Dalamud.Hooking.Internal;
+
 using Reloaded.Hooks.Definitions;
 
 namespace Dalamud.Game.Addon.Lifecycle;
@@ -11,6 +13,7 @@ namespace Dalamud.Game.Addon.Lifecycle;
 internal class AddonSetupHook<T> : IDisposable where T : Delegate
 {
     private readonly Reloaded.Hooks.AsmHook asmHook;
+    private readonly HookCensus.Key? censusKey;
 
     private T? detour;
     private bool activated;
@@ -39,6 +42,7 @@ internal class AddonSetupHook<T> : IDisposable where T : Delegate
         };
 
         this.asmHook = new Reloaded.Hooks.AsmHook(code, (nuint)address, opt);
+        this.censusKey = HookCensus.Created(detour, null, null, reloaded: true);
     }
 
     /// <summary>
@@ -74,7 +78,10 @@ internal class AddonSetupHook<T> : IDisposable where T : Delegate
     /// </summary>
     public void Dispose()
     {
+        var wasLive = this.detour != null;
         this.asmHook.Disable();
         this.detour = null;
+        if (wasLive)
+            HookCensus.Disposed(this.censusKey);
     }
 }

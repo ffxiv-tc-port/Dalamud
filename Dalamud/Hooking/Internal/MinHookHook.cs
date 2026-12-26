@@ -9,6 +9,7 @@ namespace Dalamud.Hooking.Internal;
 internal class MinHookHook<T> : Hook<T> where T : Delegate
 {
     private readonly MinSharp.Hook<T> minHookImpl;
+    private readonly HookCensus.Key? censusKey;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MinHookHook{T}"/> class.
@@ -37,6 +38,8 @@ internal class MinHookHook<T> : Hook<T> where T : Delegate
 
             HookManager.TrackedHooks.TryAdd(this.HookId, new HookInfo(this, detour, callingAssembly));
         }
+
+        this.censusKey = HookCensus.Created(detour, callingAssembly, null, reloaded: false);
     }
 
     /// <inheritdoc/>
@@ -72,6 +75,7 @@ internal class MinHookHook<T> : Hook<T> where T : Delegate
         HookManager.TrackedHooks.TryRemove(this.HookId, out _);
 
         base.Dispose();
+        HookCensus.Disposed(this.censusKey);
     }
 
     /// <inheritdoc/>

@@ -11,6 +11,7 @@ namespace Dalamud.Hooking.Internal;
 internal class ReloadedHook<T> : Hook<T> where T : Delegate
 {
     private readonly Reloaded.Hooks.Definitions.IHook<T> hookImpl;
+    private readonly HookCensus.Key? censusKey;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ReloadedHook{T}"/> class.
@@ -32,6 +33,8 @@ internal class ReloadedHook<T> : Hook<T> where T : Delegate
 
             HookManager.TrackedHooks.TryAdd(this.HookId, new HookInfo(this, detour, callingAssembly));
         }
+
+        this.censusKey = HookCensus.Created(detour, callingAssembly, null, reloaded: true);
     }
 
     /// <inheritdoc/>
@@ -61,6 +64,7 @@ internal class ReloadedHook<T> : Hook<T> where T : Delegate
         this.Disable();
 
         base.Dispose();
+        HookCensus.Disposed(this.censusKey);
     }
 
     /// <inheritdoc/>

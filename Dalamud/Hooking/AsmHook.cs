@@ -15,6 +15,7 @@ public sealed class AsmHook : IDisposable, IDalamudHook
 {
     private readonly IntPtr address;
     private readonly Reloaded.Hooks.Definitions.IAsmHook hookImpl;
+    private readonly HookCensus.Key? censusKey;
 
     private bool isActivated = false;
     private bool isEnabled = false;
@@ -46,7 +47,9 @@ public sealed class AsmHook : IDisposable, IDalamudHook
         this.statsMethod.GetILGenerator().Emit(OpCodes.Ret);
         var dele = this.statsMethod.CreateDelegate(typeof(Action));
 
-        HookManager.TrackedHooks.TryAdd(this.hookId, new HookInfo(this, dele, Assembly.GetCallingAssembly()));
+        var callingAssembly = Assembly.GetCallingAssembly();
+        HookManager.TrackedHooks.TryAdd(this.hookId, new HookInfo(this, dele, callingAssembly));
+        this.censusKey = HookCensus.Created(null, callingAssembly, "asm:" + name, reloaded: true);
     }
 
     /// <summary>
@@ -72,7 +75,9 @@ public sealed class AsmHook : IDisposable, IDalamudHook
         this.statsMethod.GetILGenerator().Emit(OpCodes.Ret);
         var dele = this.statsMethod.CreateDelegate(typeof(Action));
 
-        HookManager.TrackedHooks.TryAdd(this.hookId, new HookInfo(this, dele, Assembly.GetCallingAssembly()));
+        var callingAssembly = Assembly.GetCallingAssembly();
+        HookManager.TrackedHooks.TryAdd(this.hookId, new HookInfo(this, dele, callingAssembly));
+        this.censusKey = HookCensus.Created(null, callingAssembly, "asm:" + name, reloaded: true);
     }
 
     /// <summary>
@@ -125,6 +130,8 @@ public sealed class AsmHook : IDisposable, IDalamudHook
             this.isEnabled = false;
             this.hookImpl.Disable();
         }
+
+        HookCensus.Disposed(this.censusKey);
     }
 
     /// <summary>

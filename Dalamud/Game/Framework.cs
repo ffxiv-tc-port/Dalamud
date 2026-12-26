@@ -9,6 +9,7 @@ using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.Gui;
 using Dalamud.Game.Gui.Toast;
 using Dalamud.Hooking;
+using Dalamud.Hooking.Internal;
 using Dalamud.Interface.Internal;
 using Dalamud.Interface.Internal.Asserts;
 using Dalamud.IoC;
@@ -74,6 +75,7 @@ internal sealed class Framework : IInternalDisposableService, IFramework
     private readonly PluginAllocationReport allocationReport;
     private readonly GameNativeThreadReport? gameThreadReport;
     private readonly IpcJsonConversionReport ipcJsonReport;
+    private readonly HookCensus hookCensus;
     private readonly FaultSummaryReport faultSummary;
 
     // tickDelayedEntries.Count, written under tickDelayedLock. Zero lets a frame skip the lock.
@@ -104,6 +106,7 @@ internal sealed class Framework : IInternalDisposableService, IFramework
         this.allocationReport = new PluginAllocationReport(Stopwatch.GetTimestamp());
         this.gameThreadReport = GameNativeThreadReport.ForGame(Stopwatch.GetTimestamp());
         this.ipcJsonReport = IpcJsonConversionReport.Hourly(Stopwatch.GetTimestamp());
+        this.hookCensus = HookCensus.Hourly(Stopwatch.GetTimestamp());
         this.faultSummary = FaultSummaryReport.Hourly(Stopwatch.GetTimestamp());
 
         this.frameworkDestroy = new();
@@ -685,6 +688,7 @@ internal sealed class Framework : IInternalDisposableService, IFramework
             this.allocationReport.Tick(now);
             this.gameThreadReport?.Tick(now);
             this.ipcJsonReport.Tick(now);
+            this.hookCensus.Tick(now);
             this.faultSummary.Tick(now);
             AssertSiteCounter.Shared.Tick(now);
             ImGuiStackReport.Shared.Tick(now);
@@ -792,6 +796,7 @@ internal sealed class Framework : IInternalDisposableService, IFramework
             this.allocationReport.ReportUnfinished(now);
             AssertSiteCounter.Shared.ReportUnfinished(now);
             ImGuiStackReport.Shared.ReportUnfinished(now);
+            this.hookCensus?.ReportUnfinished(now);
             if (!this.allocationSamplerFailed)
                 this.allocationSampler?.ReportUnfinished(now);
         }

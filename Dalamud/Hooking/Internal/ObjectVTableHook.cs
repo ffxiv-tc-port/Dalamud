@@ -193,6 +193,8 @@ internal unsafe class ObjectVTableHook : IDisposable
         : Hook<T>((nint)hook.ppVtbl)
         where T : Delegate
     {
+        private readonly HookCensus.Key? censusKey = HookCensus.Created(detourDelegate, null, null, reloaded: false);
+
         /// <inheritdoc/>
         public override T Original { get; } = hook.GetOriginalMethodDelegate<T>(methodIndex);
 
@@ -223,6 +225,7 @@ internal unsafe class ObjectVTableHook : IDisposable
             this.Disable();
 
             base.Dispose();
+            HookCensus.Disposed(this.censusKey);
         }
     }
 }

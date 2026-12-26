@@ -28,6 +28,8 @@ internal unsafe class FunctionPointerVariableHook<T> : Hook<T>
     private readonly nint pfnOriginal;
     private readonly T originalDelegate;
 
+    private readonly HookCensus.Key? censusKey;
+
     private bool enabled;
 
     /// <summary>
@@ -103,6 +105,8 @@ internal unsafe class FunctionPointerVariableHook<T> : Hook<T>
 
             HookManager.TrackedHooks.TryAdd(this.HookId, new HookInfo(this, detour, callingAssembly));
         }
+
+        this.censusKey = HookCensus.Created(detour, callingAssembly, null, reloaded: false);
     }
 
     /// <inheritdoc/>
@@ -135,6 +139,7 @@ internal unsafe class FunctionPointerVariableHook<T> : Hook<T>
         HookManager.MultiHookTracker[this.Address][index] = null;
 
         base.Dispose();
+        HookCensus.Disposed(this.censusKey);
     }
 
     /// <inheritdoc/>
