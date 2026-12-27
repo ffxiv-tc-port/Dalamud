@@ -264,31 +264,33 @@ internal unsafe class UnlockState : IInternalDisposableService, IUnlockState
         if (!this.IsLoaded)
             return false;
 
+        var itemAction = row.ItemAction.Value;
+
         // To avoid the ExdModule.GetItemRowById call, which can return null if the excel page
         // is not loaded, we're going to imitate the IsItemActionUnlocked call first:
-        switch ((ItemActionType)row.ItemAction.Value.Type)
+        switch ((ItemActionType)itemAction.Type)
         {
             case ItemActionType.Companion:
-                return UIState.Instance()->IsCompanionUnlocked(row.ItemAction.Value.Data[0]);
+                return UIState.Instance()->IsCompanionUnlocked(itemAction.Data[0]);
 
             case ItemActionType.BuddyEquip:
-                return UIState.Instance()->Buddy.CompanionInfo.IsBuddyEquipUnlocked(row.ItemAction.Value.Data[0]);
+                return UIState.Instance()->Buddy.CompanionInfo.IsBuddyEquipUnlocked(itemAction.Data[0]);
 
             case ItemActionType.Mount:
-                return PlayerState.Instance()->IsMountUnlocked(row.ItemAction.Value.Data[0]);
+                return PlayerState.Instance()->IsMountUnlocked(itemAction.Data[0]);
 
             case ItemActionType.SecretRecipeBook:
-                return PlayerState.Instance()->IsSecretRecipeBookUnlocked(row.ItemAction.Value.Data[0]);
+                return PlayerState.Instance()->IsSecretRecipeBookUnlocked(itemAction.Data[0]);
 
             case ItemActionType.UnlockLink:
             case ItemActionType.OccultRecords:
-                return UIState.Instance()->IsUnlockLinkUnlocked(row.ItemAction.Value.Data[0]);
+                return UIState.Instance()->IsUnlockLinkUnlocked(itemAction.Data[0]);
 
             case ItemActionType.TripleTriadCard when row.AdditionalData.Is<TripleTriadCard>():
                 return UIState.Instance()->IsTripleTriadCardUnlocked((ushort)row.AdditionalData.RowId);
 
             case ItemActionType.FolkloreTome:
-                return PlayerState.Instance()->IsFolkloreBookUnlocked(row.ItemAction.Value.Data[0]);
+                return PlayerState.Instance()->IsFolkloreBookUnlocked(itemAction.Data[0]);
 
             case ItemActionType.OrchestrionRoll when row.AdditionalData.Is<Orchestrion>():
                 return PlayerState.Instance()->IsOrchestrionRollUnlocked(row.AdditionalData.RowId);
@@ -297,13 +299,13 @@ internal unsafe class UnlockState : IInternalDisposableService, IUnlockState
                 return PlayerState.Instance()->IsFramersKitUnlocked(row.AdditionalData.RowId);
 
             case ItemActionType.Ornament:
-                return PlayerState.Instance()->IsOrnamentUnlocked(row.ItemAction.Value.Data[0]);
+                return PlayerState.Instance()->IsOrnamentUnlocked(itemAction.Data[0]);
 
             case ItemActionType.Glasses:
                 return PlayerState.Instance()->IsGlassesUnlocked((ushort)row.AdditionalData.RowId);
 
             case ItemActionType.SoulShards when PublicContentOccultCrescent.GetState() is var occultCrescentState && occultCrescentState != null:
-                var supportJobId = (byte)row.ItemAction.Value.Data[0];
+                var supportJobId = (byte)itemAction.Data[0];
                 return supportJobId < occultCrescentState->SupportJobLevels.Length && occultCrescentState->SupportJobLevels[supportJobId] != 0;
 
             case ItemActionType.CompanySealVouchers:
@@ -579,6 +581,9 @@ internal unsafe class UnlockState : IInternalDisposableService, IUnlockState
         return UIState.Instance()->IsUnlockLinkUnlockedOrQuestCompleted(unlockLink);
     }
 
+    // IsRowRefUnlocked has no ChocoboTaxi/EmjVoiceNpc branch, so those sheets never reported an unlock; kept as-is.
+    private static bool NeverUnlocked<T>(T row) => false;
+
     private void OnLogin()
     {
         this.Update();
@@ -600,43 +605,43 @@ internal unsafe class UnlockState : IInternalDisposableService, IUnlockState
         if (!this.IsLoaded)
             return;
 
-        this.UpdateUnlocksForSheet<ActionSheet>();
-        this.UpdateUnlocksForSheet<AetherCurrent>();
-        this.UpdateUnlocksForSheet<AetherCurrentCompFlgSet>();
-        this.UpdateUnlocksForSheet<AozAction>();
-        this.UpdateUnlocksForSheet<BannerBg>();
-        this.UpdateUnlocksForSheet<BannerCondition>();
-        this.UpdateUnlocksForSheet<BannerDecoration>();
-        this.UpdateUnlocksForSheet<BannerFacial>();
-        this.UpdateUnlocksForSheet<BannerFrame>();
-        this.UpdateUnlocksForSheet<BannerTimeline>();
-        this.UpdateUnlocksForSheet<BuddyAction>();
-        this.UpdateUnlocksForSheet<BuddyEquip>();
-        this.UpdateUnlocksForSheet<CSBonusContentType>();
-        this.UpdateUnlocksForSheet<CharaMakeCustomize>();
-        this.UpdateUnlocksForSheet<ChocoboTaxi>();
-        this.UpdateUnlocksForSheet<Companion>();
-        this.UpdateUnlocksForSheet<CraftAction>();
-        this.UpdateUnlocksForSheet<EmjVoiceNpc>();
-        this.UpdateUnlocksForSheet<Emote>();
-        this.UpdateUnlocksForSheet<GeneralAction>();
-        this.UpdateUnlocksForSheet<Glasses>();
-        this.UpdateUnlocksForSheet<HowTo>();
-        this.UpdateUnlocksForSheet<InstanceContentSheet>();
-        this.UpdateUnlocksForSheet<Item>();
-        this.UpdateUnlocksForSheet<MJILandmark>();
-        this.UpdateUnlocksForSheet<MKDLore>();
-        this.UpdateUnlocksForSheet<McGuffin>();
-        this.UpdateUnlocksForSheet<Mount>();
-        this.UpdateUnlocksForSheet<NotebookDivision>();
-        this.UpdateUnlocksForSheet<Orchestrion>();
-        this.UpdateUnlocksForSheet<Ornament>();
-        this.UpdateUnlocksForSheet<Perform>();
-        this.UpdateUnlocksForSheet<PublicContentSheet>();
-        this.UpdateUnlocksForSheet<Recipe>();
-        this.UpdateUnlocksForSheet<SecretRecipeBook>();
-        this.UpdateUnlocksForSheet<Trait>();
-        this.UpdateUnlocksForSheet<TripleTriadCard>();
+        this.UpdateUnlocksForSheet<ActionSheet>(this.IsActionUnlocked);
+        this.UpdateUnlocksForSheet<AetherCurrent>(this.IsAetherCurrentUnlocked);
+        this.UpdateUnlocksForSheet<AetherCurrentCompFlgSet>(this.IsAetherCurrentCompFlgSetUnlocked);
+        this.UpdateUnlocksForSheet<AozAction>(this.IsAozActionUnlocked);
+        this.UpdateUnlocksForSheet<BannerBg>(this.IsBannerBgUnlocked);
+        this.UpdateUnlocksForSheet<BannerCondition>(this.IsBannerConditionUnlocked);
+        this.UpdateUnlocksForSheet<BannerDecoration>(this.IsBannerDecorationUnlocked);
+        this.UpdateUnlocksForSheet<BannerFacial>(this.IsBannerFacialUnlocked);
+        this.UpdateUnlocksForSheet<BannerFrame>(this.IsBannerFrameUnlocked);
+        this.UpdateUnlocksForSheet<BannerTimeline>(this.IsBannerTimelineUnlocked);
+        this.UpdateUnlocksForSheet<BuddyAction>(this.IsBuddyActionUnlocked);
+        this.UpdateUnlocksForSheet<BuddyEquip>(this.IsBuddyEquipUnlocked);
+        this.UpdateUnlocksForSheet<CSBonusContentType>(this.IsCSBonusContentTypeUnlocked);
+        this.UpdateUnlocksForSheet<CharaMakeCustomize>(this.IsCharaMakeCustomizeUnlocked);
+        this.UpdateUnlocksForSheet<ChocoboTaxi>(NeverUnlocked);
+        this.UpdateUnlocksForSheet<Companion>(this.IsCompanionUnlocked);
+        this.UpdateUnlocksForSheet<CraftAction>(this.IsCraftActionUnlocked);
+        this.UpdateUnlocksForSheet<EmjVoiceNpc>(NeverUnlocked);
+        this.UpdateUnlocksForSheet<Emote>(this.IsEmoteUnlocked);
+        this.UpdateUnlocksForSheet<GeneralAction>(this.IsGeneralActionUnlocked);
+        this.UpdateUnlocksForSheet<Glasses>(this.IsGlassesUnlocked);
+        this.UpdateUnlocksForSheet<HowTo>(this.IsHowToUnlocked);
+        this.UpdateUnlocksForSheet<InstanceContentSheet>(this.IsInstanceContentUnlocked);
+        this.UpdateUnlocksForSheet<Item>(this.IsItemUnlocked);
+        this.UpdateUnlocksForSheet<MJILandmark>(this.IsMJILandmarkUnlocked);
+        this.UpdateUnlocksForSheet<MKDLore>(this.IsMKDLoreUnlocked);
+        this.UpdateUnlocksForSheet<McGuffin>(this.IsMcGuffinUnlocked);
+        this.UpdateUnlocksForSheet<Mount>(this.IsMountUnlocked);
+        this.UpdateUnlocksForSheet<NotebookDivision>(this.IsNotebookDivisionUnlocked);
+        this.UpdateUnlocksForSheet<Orchestrion>(this.IsOrchestrionUnlocked);
+        this.UpdateUnlocksForSheet<Ornament>(this.IsOrnamentUnlocked);
+        this.UpdateUnlocksForSheet<Perform>(this.IsPerformUnlocked);
+        this.UpdateUnlocksForSheet<PublicContentSheet>(this.IsPublicContentUnlocked);
+        this.UpdateUnlocksForSheet<Recipe>(this.IsRecipeUnlocked);
+        this.UpdateUnlocksForSheet<SecretRecipeBook>(this.IsSecretRecipeBookUnlocked);
+        this.UpdateUnlocksForSheet<Trait>(this.IsTraitUnlocked);
+        this.UpdateUnlocksForSheet<TripleTriadCard>(this.IsTripleTriadCardUnlocked);
 
         // Not implemented:
         // - DescriptionPage: quite complex
@@ -664,7 +669,10 @@ internal unsafe class UnlockState : IInternalDisposableService, IUnlockState
         // - Support/Phantom Jobs, which require to be in Occult Crescent, because it checks the jobs level for != 0
     }
 
-    private void UpdateUnlocksForSheet<T>() where T : struct, IExcelRow<T>
+    /// <summary>Raises <see cref="Unlock"/> for newly unlocked rows of <typeparamref name="T"/>.</summary>
+    /// <param name="isUnlocked">Must be the check <see cref="IsRowRefUnlocked(RowRef)"/> dispatches to for <typeparamref name="T"/>;
+    /// taking the enumerated row directly skips re-resolving it and the type cascade for every row.</param>
+    private void UpdateUnlocksForSheet<T>(Func<T, bool> isUnlocked) where T : struct, IExcelRow<T>
     {
         var unlockedRowIds = this.cachedUnlockedRowIds.GetOrAdd(typeof(T), _ => []);
 
@@ -673,10 +681,10 @@ internal unsafe class UnlockState : IInternalDisposableService, IUnlockState
             if (unlockedRowIds.Contains(row.RowId))
                 continue;
 
-            var rowRef = LuminaUtils.CreateRef<T>(row.RowId);
-
-            if (!this.IsRowRefUnlocked(rowRef))
+            if (!this.IsLoaded || !isUnlocked(row))
                 continue;
+
+            var rowRef = LuminaUtils.CreateRef<T>(row.RowId);
 
             unlockedRowIds.Add(row.RowId);
 

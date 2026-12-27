@@ -29,6 +29,7 @@ internal unsafe class RecipeData : IInternalDisposableService
     private readonly GameGui gameGui = Service<GameGui>.Get();
 
     private readonly ushort[] craftTypeLevels;
+    private readonly byte[] craftTypeIds;
     private readonly byte[] unlockedNoteBookDivisionsCount;
     private readonly byte[] unlockedSecretNoteBookDivisionsCount;
     private readonly ushort[,] noteBookDivisionIds;
@@ -43,6 +44,8 @@ internal unsafe class RecipeData : IInternalDisposableService
     public RecipeData()
     {
         var numCraftTypes = this.dataManager.GetExcelSheet<CraftType>().Count();
+        // IsRecipeUnlocked runs once per Recipe row on every login; avoid re-resolving the CraftType sheet each call.
+        this.craftTypeIds = this.dataManager.GetExcelSheet<CraftType>().Select(row => (byte)row.RowId).ToArray();
         var numSecretNotBookDivisions = this.dataManager.GetExcelSheet<NotebookDivision>().Count(row => row.RowId is >= 1000 and < 2000);
 
         this.unlockedNoteBookDivisionsCount = new byte[numCraftTypes];
@@ -79,10 +82,8 @@ internal unsafe class RecipeData : IInternalDisposableService
             : ((uint)row.RecipeLevelTable.Value.ClassJobLevel - 1) / 5;
 
         // E8 ?? ?? ?? ?? 33 ED 84 C0 75 (2025.09.04)
-        foreach (var craftTypeRow in this.dataManager.GetExcelSheet<CraftType>())
+        foreach (var craftType in this.craftTypeIds)
         {
-            var craftType = (byte)craftTypeRow.RowId;
-
             if (division < this.unlockedNoteBookDivisionsCount[craftType])
                 return true;
 
